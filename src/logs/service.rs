@@ -130,7 +130,9 @@ impl MessageLogService {
                     .await
                     .is_err()
                 {
-                    tracing::warn!("[MessageLogs] Przekroczono czas oczekiwania na oproznienie kolejki zapisu.");
+                    tracing::warn!(
+                        "[MessageLogs] Przekroczono czas oczekiwania na oproznienie kolejki zapisu."
+                    );
                 }
             }
             Ok(Err(_)) => tracing::warn!("[MessageLogs] Kanal zapisu jest zamkniety."),
@@ -251,7 +253,9 @@ impl MessageLogService {
                 crate::metrics::metrics()
                     .log_dropped
                     .fetch_add(1, Ordering::Relaxed);
-                tracing::error!("[MessageLogs] Kolejka zapisu pelna - przekroczono czas backpressure.");
+                tracing::error!(
+                    "[MessageLogs] Kolejka zapisu pelna - przekroczono czas backpressure."
+                );
             }
         }
     }
@@ -306,7 +310,8 @@ impl MessageLogService {
                 }
             }
             Ok(())
-        }).await;
+        })
+        .await;
     }
 
     pub async fn on_message_update(
@@ -432,7 +437,8 @@ impl MessageLogService {
             );
             send_log(&ctx, log_channel, panel, "edycji", &dash).await;
             Ok(())
-        }).await;
+        })
+        .await;
     }
 
     pub async fn on_message_delete(
@@ -620,7 +626,8 @@ impl MessageLogService {
             );
             send_log(&ctx, log_channel, panel, "masowego usunięcia", &dash).await;
             Ok(())
-        }).await;
+        })
+        .await;
     }
 
     pub fn purge(&self, guild_id: &str, message_id: &str) -> Result<(), String> {

@@ -468,16 +468,15 @@ fn json_data_roundtrip() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-
 #[test]
 fn atomic_write_concurrent_saves_preserve_data() {
     use std::sync::Arc;
     let dir = temp_dir("atomic-write");
     let target = dir.join("data.json");
     crate::storage::json::atomic_write(&target, b"initial").expect("write");
-    let data = Arc::new(crate::storage::JsonData::<std::collections::BTreeMap<String, i64>>::new(
-        dir.join("concurrent.json"),
-    ));
+    let data = Arc::new(crate::storage::JsonData::<
+        std::collections::BTreeMap<String, i64>,
+    >::new(dir.join("concurrent.json")));
     data.load();
     let mut handles = Vec::new();
     for worker in 0..4i64 {
@@ -525,7 +524,10 @@ fn ssrf_validation_rejects_private_and_metadata_targets() {
         "http://metadata.google.internal/",
         "http://2130706433/",
     ] {
-        assert!(crate::utils::http::validate(url).is_err(), "should reject {url}");
+        assert!(
+            crate::utils::http::validate(url).is_err(),
+            "should reject {url}"
+        );
     }
     assert!(crate::utils::http::validate("https://example.com/image.png").is_ok());
     assert!(crate::utils::http::validate("https://discord.com/api/v10/users/@me").is_ok());
@@ -586,7 +588,6 @@ fn event_manager_routes_by_kind() {
     assert!(manager.route_count(crate::core::EventKind::Message) > 0);
     assert_eq!(manager.route_count(crate::core::EventKind::Other), 0);
 }
-
 
 #[test]
 fn command_definitions_hash_is_deterministic() {

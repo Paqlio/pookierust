@@ -21,10 +21,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .and_then(|value| value.to_str())
         .unwrap_or("store");
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_file_name(format!(
-        ".{name}.tmp-{}-{counter}",
-        std::process::id()
-    ));
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}-{counter}", std::process::id()));
     let result = (|| -> std::io::Result<()> {
         let mut file = File::create(&tmp)?;
         file.write_all(bytes)?;
@@ -130,10 +127,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonData<T> {
     }
 
     pub fn save(&self) -> bool {
-        let _save_guard = self
-            .save_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _save_guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (text, version) = {
             let guard = self.data.read().unwrap_or_else(|e| e.into_inner());
             if guard.revision == guard.saved_revision && self.path.exists() {

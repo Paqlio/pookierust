@@ -111,22 +111,39 @@ impl EventHandler for BotEventHandler {
                     return;
                 };
                 crate::utils::interaction::with_response_timer(async move {
-                metrics::metrics()
-                    .commands_total
-                    .fetch_add(1, Ordering::Relaxed);
-                let start = Instant::now();
-                match &interaction {
-                    Interaction::Command(command) => {
-                        if let Err(err) = handle_dedup(&interaction) {
-                            metrics::metrics()
-                                .interactions_duplicate
-                                .fetch_add(1, Ordering::Relaxed);
-                            tracing::warn!("[Router] {err}");
-                            return;
+                    metrics::metrics()
+                        .commands_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    let start = Instant::now();
+                    match &interaction {
+                        Interaction::Command(command) => {
+                            if let Err(err) = handle_dedup(&interaction) {
+                                metrics::metrics()
+                                    .interactions_duplicate
+                                    .fetch_add(1, Ordering::Relaxed);
+                                tracing::warn!("[Router] {err}");
+                                return;
+                            }
+                            let name = command.data.name.as_str();
+                            if let Some(handler) = manager.command(name) {
+                                if AssertUnwindSafe(handler.run(&ctx, command))
+                                    .catch_unwind()
+                                    .await
+                                    .is_err()
+                                {
+                                    metrics::metrics()
+                                        .command_errors
+                                        .fetch_add(1, Ordering::Relaxed);
+                                    tracing::error!(
+                                        "[Router] Komenda /{name} zakonczyla sie panika."
+                                    );
+                                }
+                            } else {
+                                tracing::debug!("[Router] Brak wbudowanego handlera dla /{name}");
+                            }
                         }
-                        let name = command.data.name.as_str();
-                        if let Some(handler) = manager.command(name) {
-                            if AssertUnwindSafe(handler.run(&ctx, command))
+                        _ => {
+                            if AssertUnwindSafe(manager.dispatch(&ctx, &interaction))
                                 .catch_unwind()
                                 .await
                                 .is_err()
@@ -134,33 +151,20 @@ impl EventHandler for BotEventHandler {
                                 metrics::metrics()
                                     .command_errors
                                     .fetch_add(1, Ordering::Relaxed);
-                                tracing::error!("[Router] Komenda /{name} zakonczyla sie panika.");
+                                tracing::error!(
+                                    "[Router] Obsluga interakcji zakonczyla sie panika."
+                                );
                             }
-                        } else {
-                            tracing::debug!("[Router] Brak wbudowanego handlera dla /{name}");
                         }
                     }
-                    _ => {
-                        if AssertUnwindSafe(manager.dispatch(&ctx, &interaction))
-                            .catch_unwind()
-                            .await
-                            .is_err()
-                        {
-                            metrics::metrics()
-                                .command_errors
-                                .fetch_add(1, Ordering::Relaxed);
-                            tracing::error!("[Router] Obsluga interakcji zakonczyla sie panika.");
-                        }
+                    let elapsed = start.elapsed();
+                    metrics::metrics().commands.record(elapsed);
+                    if elapsed > Duration::from_millis(1500) {
+                        tracing::warn!(
+                            "[Router] Wolna obsluga interakcji: {} ms",
+                            elapsed.as_millis()
+                        );
                     }
-                }
-                let elapsed = start.elapsed();
-                metrics::metrics().commands.record(elapsed);
-                if elapsed > Duration::from_millis(1500) {
-                    tracing::warn!(
-                        "[Router] Wolna obsluga interakcji: {} ms",
-                        elapsed.as_millis()
-                    );
-                }
                 })
                 .await;
             });
@@ -277,9 +281,12 @@ async fn register_commands_once(ctx: &Context) -> Result<(), String> {
     let mut names: Vec<String> = definitions
         .iter()
         .filter_map(|command| {
-            serde_json::to_value(command)
-                .ok()
-                .and_then(|value| value.get("name").and_then(|n| n.as_str()).map(str::to_string))
+            serde_json::to_value(command).ok().and_then(|value| {
+                value
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .map(str::to_string)
+            })
         })
         .collect();
     names.sort();
@@ -441,10 +448,8 @@ async fn main() {
             .and_then(|pair| pair[1].parse::<u64>().ok())
             .unwrap_or(15)
             .min(3_600);
-        let bench_dir = std::env::temp_dir().join(format!(
-            "pookierust-bench-{}",
-            std::process::id()
-        ));
+        let bench_dir =
+            std::env::temp_dir().join(format!("pookierust-bench-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&bench_dir);
         extract_defaults(&bench_dir);
         let _ = init_state(bench_dir.clone());

@@ -17,7 +17,11 @@ mod imp {
     fn memory() -> (u64, u64) {
         let rss = fs::read_to_string("/proc/self/statm")
             .ok()
-            .and_then(|text| text.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()))
+            .and_then(|text| {
+                text.split_whitespace()
+                    .nth(1)
+                    .and_then(|v| v.parse::<u64>().ok())
+            })
             .unwrap_or(0)
             .saturating_mul(4096);
         let total = fs::read_to_string("/proc/meminfo")
@@ -93,7 +97,9 @@ mod imp {
     use std::time::Instant;
 
     use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
@@ -155,15 +161,8 @@ mod imp {
         let mut exit = zero();
         let mut kernel = zero();
         let mut user = zero();
-        let ok = unsafe {
-            GetProcessTimes(
-                handle,
-                &mut creation,
-                &mut exit,
-                &mut kernel,
-                &mut user,
-            )
-        };
+        let ok =
+            unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) };
         if ok == 0 {
             return None;
         }

@@ -195,7 +195,10 @@ fn is_public_v6(v6: Ipv6Addr) -> bool {
     true
 }
 
-async fn read_limited(mut response: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+async fn read_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
     if let Some(length) = response.content_length()
         && length > max_bytes as u64
     {

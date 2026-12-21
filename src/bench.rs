@@ -105,10 +105,9 @@ pub async fn run(soak_seconds: u64) -> Value {
     }
 
     // XP updates.
-    let levels = crate::storage::levels::LevelData::new(std::env::temp_dir().join(format!(
-        "pookierust-bench-levels-{}",
-        std::process::id()
-    )));
+    let levels = crate::storage::levels::LevelData::new(
+        std::env::temp_dir().join(format!("pookierust-bench-levels-{}", std::process::id())),
+    );
     let users: Vec<String> = (0..1_000u64)
         .map(|index| format!("{}", 1_000_000_000_000_000_000u64 + index))
         .collect();
@@ -191,7 +190,13 @@ pub async fn run(soak_seconds: u64) -> Value {
                     3,
                     None,
                 ),
-                1 => crate::ui::card::render_welcome("Benchmark", "benchmark", 42, 1_700_000_000, None),
+                1 => crate::ui::card::render_welcome(
+                    "Benchmark",
+                    "benchmark",
+                    42,
+                    1_700_000_000,
+                    None,
+                ),
                 _ => crate::ui::card::render_ship("Ala", "Ola", 87, None, None),
             })
             .await;
@@ -246,10 +251,7 @@ pub async fn run(soak_seconds: u64) -> Value {
     }));
 
     // SQLite writes.
-    let db_dir = std::env::temp_dir().join(format!(
-        "pookierust-bench-db-{}",
-        std::process::id()
-    ));
+    let db_dir = std::env::temp_dir().join(format!("pookierust-bench-db-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&db_dir);
     let db_path = db_dir.join("message-logs.db");
     let _ = std::fs::remove_file(&db_path);
@@ -306,10 +308,8 @@ pub async fn run(soak_seconds: u64) -> Value {
         serialize_start.elapsed(),
         &serialize_hist,
     ));
-    let json_dir = std::env::temp_dir().join(format!(
-        "pookierust-bench-json-{}",
-        std::process::id()
-    ));
+    let json_dir =
+        std::env::temp_dir().join(format!("pookierust-bench-json-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&json_dir);
     let store: crate::storage::json::JsonData<BenchPayload> =
         crate::storage::json::JsonData::new(json_dir.join("bench.json"));
@@ -382,7 +382,8 @@ pub async fn run(soak_seconds: u64) -> Value {
                 let user = &users[iterations as usize % users.len()];
                 crate::state::state().levels.add_xp(user, true, 1);
                 let _ = crate::config_shared();
-                let _ = commands.command(&names[(iterations as usize + index as usize) % names.len()]);
+                let _ =
+                    commands.command(&names[(iterations as usize + index as usize) % names.len()]);
                 cache.put(snapshot_msg(iterations % 8_192));
                 if iterations % 17 == 0 {
                     let _ = serde_json::to_string(&json!({
