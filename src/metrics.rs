@@ -194,7 +194,7 @@ pub fn process_snapshot() -> Value {
         "memoryUsed": process.memory_used,
         "memoryMax": process.memory_total,
         "memoryPercent": if process.memory_total > 0 {
-            ((process.memory_used as f64 * 1000.0 / process.memory_total as f64).round() / 10.0)
+            (process.memory_used as f64 * 1000.0 / process.memory_total as f64).round() / 10.0
         } else { 0.0 },
         "cpuPercent": (process.cpu_percent * 10.0).round() / 10.0,
         "threads": process.threads,

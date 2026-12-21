@@ -385,7 +385,7 @@ pub async fn run(soak_seconds: u64) -> Value {
                 let _ =
                     commands.command(&names[(iterations as usize + index as usize) % names.len()]);
                 cache.put(snapshot_msg(iterations % 8_192));
-                if iterations % 17 == 0 {
+                if iterations.is_multiple_of(17) {
                     let _ = serde_json::to_string(&json!({
                         "iteration": iterations,
                         "user": user,
