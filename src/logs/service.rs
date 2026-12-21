@@ -115,9 +115,6 @@ impl MessageLogService {
     }
 
     pub async fn flush_async(&self) {
-        if self.closed.load(Ordering::SeqCst) {
-            return;
-        }
         self.ensure_started();
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let job: WriteJob = Box::pin(async move {
@@ -141,8 +138,8 @@ impl MessageLogService {
     }
 
     pub async fn shutdown(&self) {
-        self.flush_async().await;
         self.closed.store(true, Ordering::SeqCst);
+        self.flush_async().await;
         self.archiver.close();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while self.archiver.queue_size() > 0 && tokio::time::Instant::now() < deadline {

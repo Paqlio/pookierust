@@ -3,7 +3,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -82,6 +82,8 @@ pub fn config_shared() -> Arc<config::Settings> {
     state::state().settings_shared()
 }
 
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
 fn interaction_semaphore() -> &'static Arc<tokio::sync::Semaphore> {
     static SEM: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
     SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(256)))
@@ -92,6 +94,9 @@ struct BotEventHandler;
 #[async_trait]
 impl EventHandler for BotEventHandler {
     async fn dispatch(&self, ctx: &Context, event: &FullEvent) {
+        if SHUTTING_DOWN.load(Ordering::Acquire) {
+            return;
+        }
         if let FullEvent::InteractionCreate { interaction, .. } = event {
             let manager = command_manager().clone();
             let ctx = ctx.clone();
@@ -106,10 +111,18 @@ impl EventHandler for BotEventHandler {
                 event_manager().dispatch(&event_ctx, &event_owned).await;
                 metrics::metrics().events.record(event_start.elapsed());
             });
+            let Ok(interaction_permit) = Arc::clone(interaction_semaphore()).try_acquire_owned() else {
+                metrics::metrics()
+                    .interactions_rejected
+                    .fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    "[Router] Odrzucono interakcje - limit 256 rownoleglych interakcji osiagniety."
+                );
+                crate::utils::interaction::reply_overloaded(&ctx, &interaction).await;
+                return;
+            };
             tokio::spawn(async move {
-                let Ok(_permit) = Arc::clone(interaction_semaphore()).acquire_owned().await else {
-                    return;
-                };
+                let _permit = interaction_permit;
                 crate::utils::interaction::with_response_timer(async move {
                     metrics::metrics()
                         .commands_total
@@ -554,6 +567,19 @@ async fn main() {
     };
     if let Some(Err(err)) = result {
         tracing::error!("[Shutdown] Klient zatrzymany z bledem: {err}");
+    }
+    SHUTTING_DOWN.store(true, Ordering::Release);
+    let drain_interactions = async {
+        match Arc::clone(interaction_semaphore()).acquire_many_owned(256).await {
+            Ok(permits) => drop(permits),
+            Err(_) => {}
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(10), drain_interactions)
+        .await
+        .is_err()
+    {
+        tracing::warn!("[Shutdown] Przekroczono czas oczekiwania na zakonczenie interakcji.");
     }
 
     save_loop.abort();

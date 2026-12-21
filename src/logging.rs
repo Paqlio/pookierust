@@ -29,7 +29,8 @@ pub fn init() {
     let (filter, filter_handle) = reload::Layer::new(env_filter("info"));
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_target(false)
-        .with_ansi(std::io::stdout().is_terminal())
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .compact();
     if tracing_subscriber::registry()
         .with(filter)

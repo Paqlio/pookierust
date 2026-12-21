@@ -375,6 +375,9 @@ pub async fn run(soak_seconds: u64) -> Value {
         let deadline = soak_start + Duration::from_secs(soak_seconds);
         let start_stats = crate::utils::sysinfo::stats();
         let mut peak = start_stats.memory_used;
+        let mut cpu_peak = 0.0f32;
+        let mut cpu_sum = 0.0f32;
+        let mut cpu_samples = 0u64;
         let mut iterations = 0u64;
         let mut last_sample = Instant::now();
         while Instant::now() < deadline {
@@ -395,12 +398,24 @@ pub async fn run(soak_seconds: u64) -> Value {
             }
             if last_sample.elapsed() >= Duration::from_secs(1) {
                 last_sample = Instant::now();
-                peak = peak.max(crate::utils::sysinfo::stats().memory_used);
+                let sample = crate::utils::sysinfo::stats();
+                peak = peak.max(sample.memory_used);
+                cpu_peak = cpu_peak.max(sample.cpu_percent);
+                cpu_sum += sample.cpu_percent;
+                cpu_samples += 1;
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         let end_stats = crate::utils::sysinfo::stats();
         peak = peak.max(end_stats.memory_used);
+        cpu_peak = cpu_peak.max(end_stats.cpu_percent);
+        cpu_sum += end_stats.cpu_percent;
+        cpu_samples += 1;
+        let cpu_avg = if cpu_samples > 0 {
+            cpu_sum / cpu_samples as f32
+        } else {
+            0.0
+        };
         json!({
             "seconds": soak_seconds,
             "iterations": iterations,
@@ -408,6 +423,8 @@ pub async fn run(soak_seconds: u64) -> Value {
             "rssPeak": peak,
             "rssEnd": end_stats.memory_used,
             "rssGrowth": end_stats.memory_used.saturating_sub(start_stats.memory_used),
+            "cpuPeakPercent": (cpu_peak * 10.0).round() / 10.0,
+            "cpuAvgPercent": (cpu_avg * 10.0).round() / 10.0,
             "cacheEntries": cache.size(),
             "cacheHitRate": cache.hit_rate(),
             "activeTasks": crate::metrics::runtime_snapshot().get("aliveTasks").cloned().unwrap_or(json!(0)),

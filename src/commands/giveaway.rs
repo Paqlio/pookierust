@@ -367,6 +367,9 @@ fn resume_giveaways(http: Arc<Http>) {
 struct GiveawayReadyHandler;
 
 impl CoreEventHandler for GiveawayReadyHandler {
+    fn events(&self) -> &'static [crate::core::EventKind] {
+        &[crate::core::EventKind::Ready]
+    }
     fn handle<'a>(&'a self, ctx: &'a Context, event: &'a FullEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if matches!(event, FullEvent::Ready { .. }) {

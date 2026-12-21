@@ -2,7 +2,8 @@ use serenity::all::{
     CommandDataOption, CommandDataOptionValue, CommandInteraction, ComponentInteraction, Context,
     CreateAttachment, CreateComponent, CreateInteractionResponse,
     CreateInteractionResponseFollowup, CreateInteractionResponseMessage, EditAttachments,
-    EditInteractionResponse, Member, MessageFlags, ModalInteraction, Permissions, User,
+    EditInteractionResponse, Interaction, Member, MessageFlags, ModalInteraction, Permissions,
+    User,
 };
 
 use std::sync::atomic::Ordering;
@@ -387,4 +388,28 @@ pub fn autocomplete_query(command: &CommandInteraction) -> String {
 #[allow(dead_code)]
 pub fn attachment(filename: &str, data: Vec<u8>) -> CreateAttachment<'static> {
     CreateAttachment::bytes(data, filename.to_string())
+}
+
+fn overloaded_panel() -> Panel {
+    crate::ui::error("Bot jest przeciążony")
+        .text("Zbyt wiele równoczesnych interakcji. Spróbuj ponownie za chwilę.")
+        .footer()
+}
+
+pub async fn reply_overloaded(ctx: &Context, interaction: &Interaction) {
+    match interaction {
+        Interaction::Command(command) => {
+            reply_panel(ctx, command, overloaded_panel(), true).await;
+        }
+        Interaction::Component(component) => {
+            component_reply_panel(ctx, component, overloaded_panel(), true).await;
+        }
+        Interaction::Modal(modal) => {
+            modal_reply_panel(ctx, modal, overloaded_panel(), true).await;
+        }
+        Interaction::Autocomplete(command) => {
+            respond_autocomplete(ctx, command, Vec::new()).await;
+        }
+        _ => {}
+    }
 }
