@@ -571,12 +571,11 @@ async fn main() {
     }
     SHUTTING_DOWN.store(true, Ordering::Release);
     let drain_interactions = async {
-        match Arc::clone(interaction_semaphore())
+        if let Ok(permits) = Arc::clone(interaction_semaphore())
             .acquire_many_owned(256)
             .await
         {
-            Ok(permits) => drop(permits),
-            Err(_) => {}
+            drop(permits);
         }
     };
     if tokio::time::timeout(Duration::from_secs(10), drain_interactions)
