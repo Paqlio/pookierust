@@ -111,7 +111,8 @@ impl EventHandler for BotEventHandler {
                 event_manager().dispatch(&event_ctx, &event_owned).await;
                 metrics::metrics().events.record(event_start.elapsed());
             });
-            let Ok(interaction_permit) = Arc::clone(interaction_semaphore()).try_acquire_owned() else {
+            let Ok(interaction_permit) = Arc::clone(interaction_semaphore()).try_acquire_owned()
+            else {
                 metrics::metrics()
                     .interactions_rejected
                     .fetch_add(1, Ordering::Relaxed);
@@ -570,7 +571,10 @@ async fn main() {
     }
     SHUTTING_DOWN.store(true, Ordering::Release);
     let drain_interactions = async {
-        match Arc::clone(interaction_semaphore()).acquire_many_owned(256).await {
+        match Arc::clone(interaction_semaphore())
+            .acquire_many_owned(256)
+            .await
+        {
             Ok(permits) => drop(permits),
             Err(_) => {}
         }
