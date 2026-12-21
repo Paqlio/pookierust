@@ -1,0 +1,602 @@
+use std::path::PathBuf;
+
+use serde_json::json;
+
+use crate::config::ConfigFile;
+use crate::storage::levels::{LevelData, LevelEntry, xp_needed};
+use crate::ui::{bar, parse_color, trim, trim_utf16};
+use crate::utils::ship::{SPECIAL_PERCENT, is_special_pair, random_percent, ship_name};
+
+fn temp_dir(label: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("pookierust-test-{label}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn ship_special_pair_detection() {
+    let a = vec!["paqlio".to_string(), "Paqlio".to_string()];
+    let b = vec!["maqio".to_string()];
+    assert!(is_special_pair(&a, &b));
+    assert!(is_special_pair(&b, &a));
+    assert!(!is_special_pair(&["ala".to_string()], &["ola".to_string()]));
+    assert_eq!(SPECIAL_PERCENT, 1000);
+}
+
+#[test]
+fn ship_percent_in_range() {
+    for _ in 0..1000 {
+        let percent = random_percent();
+        assert!((0..=100).contains(&percent));
+    }
+}
+
+#[test]
+fn ship_name_merges_halves() {
+    assert_eq!(ship_name("Ala", "Ola"), "Alla");
+    assert_eq!(ship_name("", "Ola"), "Ola");
+    assert_eq!(ship_name("Ala", ""), "Ala");
+    let name = ship_name("BardzoDlugieImieUzytkownika", "DrugieBardzoDlugieImie");
+    assert!(name.chars().count() <= 24);
+}
+
+#[test]
+fn level_math_and_level_up() {
+    assert_eq!(xp_needed(1), 200);
+    assert_eq!(xp_needed(10), 2000);
+    let entry = LevelEntry::default();
+    assert_eq!(entry.total(), 0);
+    let dir = temp_dir("levels");
+    let data = LevelData::new(dir.clone());
+    assert_eq!(data.add_xp("123456789012345678", true, 250), 2);
+    let entry = data.snapshot("123456789012345678").expect("entry");
+    assert_eq!(entry.text_level, 2);
+    assert_eq!(entry.text_xp, 50);
+    assert_eq!(data.rank("123456789012345678"), [1, 1, 1]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn levels_binary_roundtrip() {
+    let dir = temp_dir("levels-bin");
+    let data = LevelData::new(dir.clone());
+    data.add_xp("123456789012345678", true, 1000);
+    data.add_xp("123456789012345678", false, 450);
+    data.save();
+    assert!(dir.join("levels.dat").exists());
+    let loaded = LevelData::new(dir.clone());
+    loaded.load();
+    let entry = loaded.snapshot("123456789012345678").expect("loaded entry");
+    assert_eq!(entry.text_level, 3);
+    assert_eq!(entry.text_xp, 400);
+    assert_eq!(entry.voice_level, 2);
+    assert_eq!(entry.voice_xp, 250);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn levels_import_keeps_higher_values() {
+    let dir = temp_dir("levels-import");
+    let data = LevelData::new(dir.clone());
+    data.set_state("123456789012345678", true, 5, 100);
+    let mut incoming = std::collections::HashMap::new();
+    incoming.insert(
+        "123456789012345678".to_string(),
+        LevelEntry {
+            text_level: 3,
+            text_xp: 999,
+            voice_level: 10,
+            voice_xp: 10,
+        },
+    );
+    incoming.insert(
+        "not-a-discord-id".to_string(),
+        LevelEntry {
+            text_level: 20,
+            ..Default::default()
+        },
+    );
+    assert_eq!(data.import_entries(incoming), 1);
+    let entry = data.snapshot("123456789012345678").expect("entry");
+    assert_eq!(entry.text_level, 5);
+    assert_eq!(entry.voice_level, 10);
+    assert!(data.has_any_xp());
+    data.reset_levels("123456789012345678");
+    assert_eq!(
+        data.snapshot("123456789012345678")
+            .expect("entry")
+            .text_level,
+        1
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn config_nested_get_set_and_save() {
+    let dir = temp_dir("config");
+    let path = dir.join("config.toml");
+    let config = ConfigFile::new(path.clone());
+    config.set_string("bot.status", "test");
+    config.set_i64("web.port", 8085);
+    config.set_bool("wrapped.enabled", false);
+    config.set_string("branding.name", "Pookie");
+    config.set_string("message-logs.channels.delete", "123456789012345678");
+    config.save();
+    let text = std::fs::read_to_string(&path).expect("read config.toml");
+    assert!(text.contains("#  Pookie-chan"));
+    assert!(text.contains("[discord.leveling]"));
+    assert!(text.contains("delete = \"123456789012345678\""));
+    let loaded = ConfigFile::new(path);
+    assert_eq!(loaded.get_string("bot.status", ""), "test");
+    assert_eq!(loaded.get_i32("web.port", 0), 8085);
+    assert!(!loaded.get_bool("wrapped.enabled", true));
+    assert_eq!(loaded.get_string("branding.name", ""), "Pookie");
+    assert_eq!(
+        loaded.get_string("message-logs.channels.delete", ""),
+        "123456789012345678"
+    );
+    assert_eq!(loaded.get_string("missing.path", "fallback"), "fallback");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn config_migrates_legacy_yaml() {
+    let dir = temp_dir("config-yaml");
+    let yaml = "bot:\n  status: watching\n  log-channel: \"123456789012345678\"\ndiscord:\n  leveling:\n    text-xp: 7\nwrapped:\n  enabled: false\n  tracking:\n    ignored-channels:\n      - '111111111111111111'\n      - 222222222222222222\n";
+    std::fs::write(dir.join("config.yml"), yaml).expect("write legacy");
+    let config = ConfigFile::new(dir.join("config.toml"));
+    assert_eq!(config.get_string("bot.status", ""), "watching");
+    assert_eq!(
+        config.get_string("bot.log-channel", ""),
+        "123456789012345678"
+    );
+    assert_eq!(config.get_i32("discord.leveling.text-xp", 0), 7);
+    assert!(!config.get_bool("wrapped.enabled", true));
+    assert_eq!(
+        config
+            .get_string_list("wrapped.tracking.ignored-channels")
+            .len(),
+        2
+    );
+    assert!(dir.join("config.toml").exists());
+    assert!(dir.join("config.yml.migrated").exists());
+    assert!(!dir.join("config.yml").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn config_migrates_legacy_json_and_merges_defaults() {
+    let dir = temp_dir("config-json");
+    let legacy = json!({
+        "bot": { "status": "old-status", "verify-role": "1495723874564964432" },
+        "discord": { "questions": { "hour": 15 } },
+        "branding": { "name": "Stara Nazwa" },
+        "extra-section": { "enabled": true }
+    });
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&legacy).expect("serialize legacy"),
+    )
+    .expect("write legacy json");
+    let config = ConfigFile::new(dir.join("config.toml"));
+    assert_eq!(config.get_string("bot.status", ""), "old-status");
+    assert_eq!(config.get_i32("discord.questions.hour", 0), 15);
+    assert_eq!(config.get_string("branding.name", ""), "Stara Nazwa");
+    assert_eq!(config.get_string("branding.primary-color", ""), "#EE266F");
+    assert_eq!(config.get_i32("message-logs.max-file-mb", 0), 25);
+    assert!(config.get_bool("extra-section.enabled", false));
+    assert!(dir.join("config.toml").exists());
+    assert!(dir.join("config.json.migrated").exists());
+    assert!(!dir.join("config.json").exists());
+    let text = std::fs::read_to_string(dir.join("config.toml")).expect("read migrated");
+    assert!(text.contains("[bot]"));
+    assert!(text.contains("status = \"old-status\""));
+    assert!(text.contains(
+        "# ============================================================================"
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ui_helpers() {
+    assert_eq!(parse_color("#EE266F", 0), 0xEE266F);
+    assert_eq!(parse_color("invalid", 0x123456), 0x123456);
+    assert_eq!(trim("abcdef", 4), "abc.");
+    assert_eq!(trim("abc", 4), "abc");
+    assert_eq!(trim_utf16("😀😀😀", 4), "😀.");
+    assert!(bar(0.5).starts_with('█'));
+    assert!(bar(0.5).ends_with("50%"));
+}
+
+#[test]
+fn command_registry_matches_catalog() {
+    let manager = crate::managers::commands::CommandManager::new();
+    let names = manager.names();
+    let mut expected = vec![
+        "adduser",
+        "anime",
+        "ban",
+        "broadcast",
+        "clear",
+        "coinflip",
+        "dashboard",
+        "dodajxp",
+        "dodajzaproszenia",
+        "eksportpoziomy",
+        "emoji",
+        "giveaway",
+        "help",
+        "importlevelsy",
+        "invites",
+        "invitetop",
+        "kick",
+        "kiss",
+        "komplement",
+        "moneta",
+        "opening",
+        "ostrzezenia",
+        "panel",
+        "ping",
+        "polec",
+        "poll",
+        "pytanie",
+        "quiztop",
+        "rank",
+        "regulamin",
+        "resetpoziomy",
+        "resettydzien",
+        "roles",
+        "serverstats",
+        "sezon",
+        "ship",
+        "stats",
+        "stopka",
+        "suggestion",
+        "ticket",
+        "timeout",
+        "top",
+        "topanime",
+        "tydzien",
+        "user",
+        "ustaw",
+        "ustawpoziom",
+        "warn",
+        "watchlist",
+        "wrapped",
+        "wrappedadmin",
+        "zapisz",
+    ];
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    assert_eq!(manager.definitions().len(), expected.len());
+}
+
+#[test]
+fn module_registry_has_unique_names_and_expected_core_modules() {
+    let manager = crate::managers::modules::ModuleManager::new();
+    let names = manager.names();
+    let unique: std::collections::HashSet<_> = names.iter().collect();
+    assert_eq!(
+        names.len(),
+        unique.len(),
+        "duplicate module names: {names:?}"
+    );
+    for required in [
+        "poziomy",
+        "pytanie dnia",
+        "panel www",
+        "wrapped scheduler",
+        "analityka",
+        "automod",
+    ] {
+        assert!(
+            names.iter().any(|name| name == required),
+            "missing module {required}"
+        );
+    }
+    assert!(names.iter().any(|name| name == "panel www"));
+}
+
+#[test]
+fn png_renderers_produce_valid_images() {
+    let _ = crate::state::init_state(temp_dir("render"));
+    let ship = crate::ui::card::render_ship("Ala", "Ola", 87, None, None);
+    assert!(ship.starts_with(&[0x89, b'P', b'N', b'G']));
+    let rank = crate::ui::card::render_rank("Ala", "ala", 3, 120, 2, 40, 1, 1, 1, None);
+    assert!(rank.starts_with(&[0x89, b'P', b'N', b'G']));
+    let welcome = crate::ui::card::render_welcome("Ala", "ala", 42, 1_700_000_000, None);
+    assert!(welcome.starts_with(&[0x89, b'P', b'N', b'G']));
+    let wrapped = crate::ui::card::render_wrapped(
+        "Wrapped",
+        "Okres",
+        &[("Wiadomości".to_string(), "100".to_string())],
+        "Stopka",
+        640,
+        360,
+    );
+    assert!(wrapped.starts_with(&[0x89, b'P', b'N', b'G']));
+    let chart = crate::ui::charts::horizontal_bars("Top", &[("Naruto".to_string(), 10.0)], "XP");
+    assert!(chart.starts_with(&[0x89, b'P', b'N', b'G']));
+    let season = crate::ui::card::render_season_chart(
+        &[
+            ("Test Anime".to_string(), 85),
+            ("Drugi Tytul".to_string(), 0),
+        ],
+        "Zima",
+        2024,
+        &[None, None],
+    );
+    assert!(season.starts_with(&[0x89, b'P', b'N', b'G']));
+    let period =
+        crate::storage::analytics::AnalyticsPeriod::resolve(Some("this_month"), None, None);
+    let snapshot = crate::storage::analytics::AnalyticsSnapshot::new("1", period, "2026-01-01");
+    let user_card =
+        crate::ui::wrapped::render_user_card("Ala", None, &snapshot, "Nowy bywalec", "", "");
+    assert!(user_card.starts_with(&[0x89, b'P', b'N', b'G']));
+    let server_card =
+        crate::ui::wrapped::render_server_card("Serwer", None, &snapshot, None, &[], &[], &[]);
+    assert!(server_card.starts_with(&[0x89, b'P', b'N', b'G']));
+    let channels = crate::ui::wrapped::render_channel_stats_card(
+        &[],
+        &std::collections::HashMap::new(),
+        false,
+        900,
+        520,
+    );
+    assert!(channels.starts_with(&[0x89, b'P', b'N', b'G']));
+    let top_users = crate::ui::wrapped::render_top_users_card(&[], &[], &[], "Top", 900, 620);
+    assert!(top_users.starts_with(&[0x89, b'P', b'N', b'G']));
+}
+
+#[test]
+fn analytics_period_resolution_and_previous() {
+    use crate::storage::analytics::AnalyticsPeriod;
+    use chrono::Datelike;
+    let today = AnalyticsPeriod::resolve(Some("today"), None, None);
+    assert_eq!(today.start, crate::storage::analytics::warsaw_today());
+    assert!(today.is_current());
+    let custom = AnalyticsPeriod::resolve(None, Some(2), Some(2024));
+    assert_eq!(custom.start.to_string(), "2024-02-01");
+    assert_eq!(custom.end_exclusive.to_string(), "2024-03-01");
+    let previous = custom.previous().expect("previous month");
+    assert_eq!(previous.start.to_string(), "2024-01-01");
+    let week = AnalyticsPeriod::resolve(Some("this_week"), None, None);
+    assert_eq!(week.start.weekday(), chrono::Weekday::Mon);
+    let all = AnalyticsPeriod::resolve(Some("all"), None, None);
+    assert_eq!(all.previous(), None);
+}
+
+#[test]
+fn custom_command_validation_rules() {
+    let mut command = crate::models::CustomCommand {
+        guild_id: "123456789012345678".to_string(),
+        name: "pogoda".to_string(),
+        response: "Dzisiaj jest slonecznie!".to_string(),
+        cooldown_seconds: 5,
+        ..Default::default()
+    };
+    assert!(crate::events::custom_commands::validate_command(&mut command).is_ok());
+    let mut invalid = crate::models::CustomCommand {
+        guild_id: "123456789012345678".to_string(),
+        name: "Zły Nazwa!".to_string(),
+        response: String::new(),
+        ..Default::default()
+    };
+    assert!(crate::events::custom_commands::validate_command(&mut invalid).is_err());
+}
+
+#[test]
+fn message_log_database_initializes_java_schema() {
+    let dir = temp_dir("message-logs");
+    let db = crate::logs::database::MessageLogDatabase::new(dir.join("message-logs.db"))
+        .expect("open message log database");
+    assert_eq!(db.total_attachment_bytes().expect("attachment bytes"), 0);
+    assert!(dir.join("message-logs.db").exists());
+    let connection = rusqlite::Connection::open(dir.join("message-logs.db")).expect("open sqlite");
+    let tables: Vec<String> = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+        .expect("query tables")
+        .query_map([], |row| row.get(0))
+        .expect("map tables")
+        .filter_map(Result::ok)
+        .collect();
+    for table in [
+        "messages",
+        "message_versions",
+        "message_attachments",
+        "message_log_events",
+    ] {
+        assert!(
+            tables.iter().any(|name| name == table),
+            "missing table {table}"
+        );
+    }
+    let version: i32 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("schema version");
+    assert_eq!(version, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn config_validation_reports_invalid_values() {
+    let settings = crate::config::Settings {
+        wrapped_timezone: "Zla/Strefa".into(),
+        brand_primary: "red".into(),
+        web_port: 0,
+        log_level: "verbose".into(),
+        ..Default::default()
+    };
+    let issues = settings.validate();
+    assert!(issues.len() >= 4, "issues: {issues:?}");
+    assert!(crate::config::Settings::default().validate().is_empty());
+}
+
+#[test]
+fn metrics_histogram_reports_percentiles() {
+    let histogram = crate::metrics::Histogram::new();
+    for ms in 1..=100u64 {
+        histogram.record(std::time::Duration::from_millis(ms));
+    }
+    let snapshot = histogram.snapshot();
+    assert_eq!(snapshot["count"], 100);
+    let p50 = snapshot["p50Ms"].as_f64().unwrap_or(0.0);
+    let p95 = snapshot["p95Ms"].as_f64().unwrap_or(0.0);
+    let p99 = snapshot["p99Ms"].as_f64().unwrap_or(0.0);
+    assert!(p50 > 0.0 && p50 <= p95 && p95 <= p99);
+    assert!(snapshot["maxMs"].as_f64().unwrap_or(0.0) >= 99.0);
+}
+
+#[test]
+fn json_data_roundtrip() {
+    #[derive(Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    struct Sample {
+        value: i32,
+    }
+    let dir = temp_dir("json-data");
+    let path = dir.join("sample.json");
+    let data: crate::storage::JsonData<Sample> = crate::storage::JsonData::new(path.clone());
+    data.load();
+    data.write(|s| s.value = 42);
+    assert!(data.needs_save());
+    data.save();
+    assert!(!data.needs_save());
+    let loaded: crate::storage::JsonData<Sample> = crate::storage::JsonData::new(path);
+    loaded.load();
+    assert_eq!(loaded.read(|s| s.value), 42);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+
+#[test]
+fn atomic_write_concurrent_saves_preserve_data() {
+    use std::sync::Arc;
+    let dir = temp_dir("atomic-write");
+    let target = dir.join("data.json");
+    crate::storage::json::atomic_write(&target, b"initial").expect("write");
+    let data = Arc::new(crate::storage::JsonData::<std::collections::BTreeMap<String, i64>>::new(
+        dir.join("concurrent.json"),
+    ));
+    data.load();
+    let mut handles = Vec::new();
+    for worker in 0..4i64 {
+        let data = data.clone();
+        handles.push(std::thread::spawn(move || {
+            for step in 0..25i64 {
+                data.write(|map| {
+                    map.insert(format!("w{worker}-{step}"), worker * 100 + step);
+                });
+                let _ = data.save();
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker");
+    }
+    let loaded: crate::storage::JsonData<std::collections::BTreeMap<String, i64>> =
+        crate::storage::JsonData::new(dir.join("concurrent.json"));
+    loaded.load();
+    let count = loaded.read(|map| map.len());
+    assert_eq!(count, 100);
+    let leftovers = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+        .count();
+    assert_eq!(leftovers, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ssrf_validation_rejects_private_and_metadata_targets() {
+    for url in [
+        "http://localhost/",
+        "http://127.0.0.1/",
+        "http://10.0.0.1/",
+        "http://172.16.0.1/",
+        "http://192.168.1.1/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://100.64.0.1/",
+        "http://[::1]/",
+        "http://[fe80::1]/",
+        "http://[fc00::1]/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://metadata.google.internal/",
+        "http://2130706433/",
+    ] {
+        assert!(crate::utils::http::validate(url).is_err(), "should reject {url}");
+    }
+    assert!(crate::utils::http::validate("https://example.com/image.png").is_ok());
+    assert!(crate::utils::http::validate("https://discord.com/api/v10/users/@me").is_ok());
+}
+
+#[test]
+fn message_log_database_persists_and_migrates_schema() {
+    let dir = temp_dir("message-logs-migrate");
+    let path = dir.join("message-logs.db");
+    {
+        let connection = rusqlite::Connection::open(&path).expect("open legacy sqlite");
+        connection
+            .execute_batch(
+                "CREATE TABLE legacy_marker(value TEXT);\
+                 INSERT INTO legacy_marker(value) VALUES ('keep');",
+            )
+            .expect("legacy schema");
+    }
+    let db = crate::logs::database::MessageLogDatabase::new(&path).expect("open database");
+    let snapshot = crate::logs::snapshot::MessageSnapshot {
+        message_id: "123".into(),
+        guild_id: "456".into(),
+        channel_id: "789".into(),
+        author_id: "1".into(),
+        author_name: "Test".into(),
+        content: "hello".into(),
+        created_at: 1,
+        edited_at: 1,
+        ..Default::default()
+    };
+    db.save_message(&snapshot).expect("save message");
+    assert_eq!(db.versions("456", "999").expect("versions").len(), 0);
+    drop(db);
+    let reopened = crate::logs::database::MessageLogDatabase::new(&path).expect("reopen");
+    let stored = reopened
+        .find_message("456", "123")
+        .expect("find")
+        .expect("stored");
+    assert_eq!(stored.snapshot.content, "hello");
+    drop(reopened);
+    let connection = rusqlite::Connection::open(&path).expect("open sqlite");
+    let version: i32 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("version");
+    assert_eq!(version, 1);
+    let marker: String = connection
+        .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
+        .expect("legacy marker");
+    assert_eq!(marker, "keep");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn event_manager_routes_by_kind() {
+    let manager = crate::managers::events::EventManager::new();
+    assert!(manager.count() > 0);
+    assert!(manager.route_count(crate::core::EventKind::Ready) > 0);
+    assert!(manager.route_count(crate::core::EventKind::Message) > 0);
+    assert_eq!(manager.route_count(crate::core::EventKind::Other), 0);
+}
+
+
+#[test]
+fn command_definitions_hash_is_deterministic() {
+    let manager = crate::managers::commands::CommandManager::new();
+    let definitions = manager.definitions();
+    let first = crate::definitions_hash(&definitions);
+    let second = crate::definitions_hash(&manager.definitions());
+    assert_eq!(first, second);
+    assert_eq!(first.len(), 64);
+    let serialized = serde_json::to_value(&definitions).unwrap_or_default();
+    assert!(serialized.to_string().contains("description"));
+    assert!(serialized.to_string().contains("options"));
+}

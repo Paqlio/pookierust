@@ -1,0 +1,272 @@
+# ============================================================================
+#  Pookie-chan (Rust) - konfiguracja bota
+# ============================================================================
+#  Ten plik jest wczytywany przy starcie bota.
+#  Wszystkie identyfikatory Discord to snowflake (15-19 cyfr).
+#  Puste pole "" oznacza "nie ustawiono / wyłączone".
+#  Token bota ustaw w zmiennej środowiskowej DISCORD_TOKEN (zalecane)
+#  albo w bot.token (nie commituj sekretów!).
+# ============================================================================
+
+[bot]
+# Tekst statusu wyświetlany pod nazwą bota ("Ogląda ...").
+status = "Testing in Rust 📦"
+# Kanał logów bota (tickety, moderacja, zdarzenia administracyjne).
+log-channel = "1568626239030169620"
+# Rola nadawana po kliknięciu "Akceptuję regulamin".
+verify-role = "1495723874564964432"
+
+[discord]
+# Rola nadawana automatycznie przy dołączeniu na serwer.
+auto-role = "1380000000000000000"
+
+[discord.channels]
+# Kanał, na którym publikowany jest panel centrum pomocy (/ticket).
+ticket = "1568626187016601630"
+# Kanał logów banów (opcjonalny).
+ban = "1512029556817662102"
+# Kanał raportów (opcjonalny).
+report = "1512029556817662102"
+# Kanał powitań z kartą powitalną PNG.
+welcome = "1496571271599882372"
+# Kanał, na którym publikowany jest regulamin.
+rules = "1496571876837687462"
+# Kanał głosowy pokazujący liczbę osób na serwerze (opcjonalny).
+voice-counter = "1568625172972568667"
+
+[discord.tickets]
+# Kategoria, w której tworzone są nowe kanały zgłoszeń.
+category = "1568626133363327067"
+# Rola obsługi widząca wszystkie zgłoszenia.
+support-role = "1388111975657111642"
+
+[discord.questions]
+# Kanał codziennego pytania dnia.
+channel = "1568760068436922489"
+# Rola pingowana przy publikacji pytania (opcjonalna).
+ping-role = "1569822123244003328"
+# Godzina publikacji (0-23) w strefie Europe/Warsaw.
+hour = 12
+# Minuta publikacji (0-59).
+minute = 0
+
+[discord.leveling]
+# Kanał komunikatów o awansie na nowy poziom (puste = kanał systemowy).
+level-up-channel = "1569853201002270840"
+# Minimalna liczba osób na kanale głosowym, aby naliczać XP.
+voice-min-members = 2
+# XP za wiadomość tekstową.
+text-xp = 4
+# XP za minutę spędzoną na kanale głosowym.
+voice-xp = 4
+# Cooldown na XP tekstowe w sekundach.
+text-cooldown-seconds = 30
+# Rola zwycięzcy tygodniowego rankingu (opcjonalna).
+weekly-role = ""
+# Kanał ogłoszeń zwycięzcy tygodnia (opcjonalny).
+weekly-channel = ""
+
+[discord.voice]
+# Kanał-hub "join to create" dla kanałów tymczasowych.
+hub-channel = "1569873703347687565"
+
+[discord.moderation]
+# Kanał logów akcji moderacyjnych (opcjonalny).
+log-channel = "1571237422069588039"
+# Liczba ostrzeżeń, po której użytkownik jest automatycznie wyciszany.
+warn-limit = 3
+
+[discord.invites]
+# Kanał logów zaproszeń (opcjonalny).
+log-channel = ""
+# Rola-nagroda za zaproszenie wymaganej liczby osób (opcjonalna).
+reward-role = ""
+# Próg zaproszeń do nadania roli-nagrody.
+reward-threshold = 5
+# XP przyznawane za jedno zaakceptowane zaproszenie.
+xp-per-invite = 100
+
+[discord.anime]
+# Kanał harmonogramu premier anime.
+channel = "1568762647174979684"
+# Godzina publikacji harmonogramu (0-23).
+hour = 9
+# Minuta publikacji harmonogramu (0-59).
+minute = 0
+
+[branding]
+# Kolory w formacie #RRGGBB używane w panelach Components V2 i grafikach.
+primary-color = "#EE266F"
+success-color = "#2F7D57"
+warning-color = "#B07D2B"
+danger-color = "#A24444"
+muted-color = "#4B5563"
+# Nazwa wyświetlana w stopkach wiadomości i panelach.
+name = "Pookie-chan"
+# Dodatkowa stopka pod nazwą (np. nazwa serwera).
+footer = "Silly Kawiarenka"
+
+[wrapped]
+# Czy system Silly Wrapped jest włączony.
+enabled = true
+# Kanał automatycznych publikacji podsumowań (opcjonalny).
+channel-id = "1571519574380384436"
+# Strefa czasowa harmonogramów i statystyk.
+timezone = "Europe/Warsaw"
+
+[wrapped.weekly]
+enabled = true
+# Dzień tygodnia: MONDAY, TUESDAY, ...
+day = "MONDAY"
+# Godzina publikacji w formacie HH:MM.
+time = "12:00"
+
+[wrapped.monthly]
+enabled = true
+# Dzień miesiąca (1-28).
+day = 1
+time = "12:00"
+
+[wrapped.yearly]
+enabled = true
+time = "12:00"
+
+[wrapped.tracking]
+# Zakres zbieranych danych do statystyk.
+messages = true
+voice = true
+reactions = true
+attachments = true
+joins = true
+leaves = true
+leveling = true
+entertainment = true
+# Listy ID kanałów/ról wykluczonych z analityki.
+ignored-channels = []
+ignored-roles = []
+
+[wrapped.storage]
+# Ile dni trzymać szczegółowe dane dzienne.
+daily-retention-days = 400
+# Ile dni trzymać dane godzinowe.
+hourly-retention-days = 90
+# Co ile sekund zapisywać dane (min. 30).
+save-interval-seconds = 60
+
+[wrapped.rendering]
+# Czas cache wyrenderowanych kart PNG w sekundach.
+cache-duration-seconds = 300
+# Maksymalna liczba równoczesnych renderów.
+max-concurrent-renders = 2
+# Maksymalna liczba zadań w kolejce renderowania.
+max-queued-renders = 32
+
+[wrapped.privacy]
+# Czy można oglądać Wrapped innych użytkowników.
+allow-other-user-wrapped = true
+# Czy użytkownicy mogą ukryć swoje podsumowania.
+allow-opt-out = true
+# Czy wykluczyć kanały prywatne z analityki.
+exclude-private-channels = true
+
+[web]
+# Wbudowany panel WWW (Axum). false = nie uruchamiaj serwera.
+enabled = true
+# Adres nasłuchiwania (127.0.0.1 = tylko lokalnie).
+host = "127.0.0.1"
+# Port panelu.
+port = 3028
+# Publiczny adres panelu (używany do linków i OAuth).
+public-url = "http://localhost:3028"
+
+[web.oauth]
+# Client ID aplikacji Discord (można nadpisać zmienną DISCORD_CLIENT_ID).
+client-id = "778643948113100832"
+# Client Secret (zalecane: zmienna DISCORD_CLIENT_SECRET lub data/oauth-secret.txt).
+client-secret = ""
+# Adres callback OAuth2 dodany w Discord Developer Portal.
+redirect-uri = "http://localhost:3028/api/v1/auth/callback"
+
+[web.auth]
+# Tryb logowania: "oauth" (Discord) lub "password".
+mode = "oauth"
+# Hasło awaryjne panelu (opcjonalne, można ustawić WEB_PANEL_PASSWORD).
+password = ""
+# ID użytkownika Discord posiadającego uprawnienia administratora panelu.
+discord-user-id = ""
+
+[web.session]
+# Czas trwania sesji panelu w godzinach (1-720).
+duration-hours = 24
+# true przy HTTPS/produkcji; false dla lokalnego HTTP.
+secure-cookies = false
+
+[web.security]
+# Dozwolone originy CORS (frontend dev + adres panelu).
+allowed-origins = [
+  "http://localhost:3028",
+  "http://127.0.0.1:3028",
+  "http://localhost:5173",
+]
+# Limit zapytań API na minutę.
+rate-limit-per-minute = 120
+# Maksymalny rozmiar uploadu w MB.
+max-upload-size-mb = 10
+# Ufaj nagłówkom X-Forwarded-* (tylko za reverse proxy).
+trust-proxy = false
+# Nagłówek HSTS (włącz na HTTPS).
+hsts = false
+
+[web.analytics]
+# Cache odpowiedzi analitycznych w sekundach.
+cache-duration-seconds = 60
+
+[web.audit]
+# Czy zapisywać dziennik audytu panelu.
+enabled = true
+# Ile dni trzymać wpisy audytu.
+retention-days = 365
+
+[message-logs]
+# Czy logować wiadomości botów.
+log-bots = false
+# Czy logować wiadomości webhooków.
+log-webhooks = true
+# Czy archiwizować załączniki usuniętych/edytowanych wiadomości.
+log-attachments = true
+# Maksymalny rozmiar pojedynczego pliku w MB.
+max-file-mb = 25
+# Maksymalny rozmiar całego archiwum załączników w MB.
+max-archive-mb = 5120
+# Ile dni trzymać wpisy logów.
+retention-days = 30
+# Ile dni trzymać załączniki.
+attachment-retention-days = 7
+# Maksymalna liczba wersji edytowanej wiadomości.
+max-versions = 20
+# Role mogące pobierać archiwa/transkrypty.
+archive-roles = []
+
+[message-logs.channels]
+# Kanały logów (puste = brak logowania danej akcji).
+delete = ""
+edit = ""
+bulk = ""
+
+[message-logs.excluded]
+# Kanały, kategorie i role wykluczone z logowania.
+channels = []
+categories = []
+roles = []
+
+[deployment]
+# Środowisko: "production" lub "staging".
+environment = "production"
+# ID serwera testowego (staging).
+staging-guild-id = ""
+# Lista dozwolonych ID serwerów (pusta = wszystkie).
+allowed-guilds = []
+
+[logging]
+# Poziom logowania: trace, debug, info, warn, error (zmienna POOKIE_LOG ma priorytet).
+level = "info"

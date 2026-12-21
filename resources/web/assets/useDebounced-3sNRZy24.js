@@ -1,0 +1,1 @@
+import{r as o}from"./react-Ct8HZ-WJ.js";function c(e,t=300){const[r,n]=o.useState(e);return o.useEffect(()=>{const u=window.setTimeout(()=>n(e),t);return()=>window.clearTimeout(u)},[e,t]),r}export{c as u};
