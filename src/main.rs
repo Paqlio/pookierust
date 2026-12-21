@@ -107,7 +107,7 @@ impl EventHandler for BotEventHandler {
                 metrics::metrics().events.record(event_start.elapsed());
             });
             tokio::spawn(async move {
-                let Ok(_permit) = interaction_semaphore().acquire_owned().await else {
+                let Ok(_permit) = Arc::clone(interaction_semaphore()).acquire_owned().await else {
                     return;
                 };
                 crate::utils::interaction::with_response_timer(async move {

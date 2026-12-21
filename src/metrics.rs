@@ -183,8 +183,6 @@ pub fn runtime_snapshot() -> Value {
         "workers": workers,
         "aliveTasks": metrics.num_alive_tasks(),
         "queueDepth": metrics.global_queue_depth(),
-        "blockingThreads": metrics.num_blocking_threads(),
-        "idleBlockingThreads": metrics.num_idle_blocking_threads(),
         "workersBusyMs": busy.as_millis() as u64,
     })
 }
