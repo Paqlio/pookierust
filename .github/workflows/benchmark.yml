@@ -1,9 +1,6 @@
 name: Benchmarks
 
 on:
-  push:
-    branches:
-      - stabilization
   workflow_dispatch:
     inputs:
       soak_seconds:
@@ -64,7 +61,7 @@ jobs:
 
   bench-soak:
     name: Soak benchmark (1800s)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -99,7 +96,7 @@ jobs:
 
   profiles:
     name: Profile ${{ matrix.name }}
-    if: ${{ github.event_name == 'push' || inputs.compare_profiles }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_profiles }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
