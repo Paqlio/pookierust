@@ -331,6 +331,50 @@ fn first_non_blank(values: &[Option<String>]) -> String {
     String::new()
 }
 
+fn env_non_blank(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn parse_env_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_env_port(value: &str) -> Option<i32> {
+    value
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|port| (1..=65535).contains(port))
+}
+
+fn trim_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
+fn is_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn is_local_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://localhost")
+        || lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("https://localhost")
+        || lower.starts_with("https://127.0.0.1")
+}
+
+fn oauth_callback(public_url: &str) -> String {
+    format!("{}/api/v1/auth/callback", trim_url(public_url))
+}
+
 impl Settings {
     pub fn load(cfg: &ConfigFile) -> Self {
         let mut s = Self::default();
@@ -687,6 +731,78 @@ impl Settings {
         if s.log_level.is_empty() {
             s.log_level = "info".into();
         }
+
+        // Pterodactyl / hosting panels expose the allocated port as SERVER_PORT.
+        let panel_port = env_non_blank("SERVER_PORT").and_then(|value| parse_env_port(&value));
+        if let Some(enabled) = env_non_blank("WEB_ENABLED").and_then(|value| parse_env_bool(&value))
+        {
+            s.web_enabled = enabled;
+        }
+        if let Some(host) = env_non_blank("WEB_HOST") {
+            s.web_host = host;
+        } else if panel_port.is_some() {
+            s.web_host = "0.0.0.0".into();
+        }
+        if let Some(port) = env_non_blank("WEB_PORT").and_then(|value| parse_env_port(&value)) {
+            s.web_port = port;
+        } else if let Some(port) = panel_port {
+            s.web_port = port;
+        }
+        let public_url_from_env = env_non_blank("WEB_PUBLIC_URL");
+        let public_url_overridden = public_url_from_env.is_some();
+        let had_local_public_url = is_local_url(&s.web_public_url);
+        if let Some(url) = public_url_from_env {
+            s.web_public_url = trim_url(&url);
+        } else if panel_port.is_some()
+            && had_local_public_url
+            && let Some(ip) = env_non_blank("SERVER_IP")
+                .filter(|ip| !matches!(ip.as_str(), "0.0.0.0" | "::" | "127.0.0.1" | "localhost"))
+        {
+            s.web_public_url = format!("http://{ip}:{}", s.web_port);
+        }
+        s.web_public_url = trim_url(&s.web_public_url);
+        if let Some(uri) = env_non_blank("WEB_REDIRECT_URI") {
+            s.web_redirect_uri = uri.trim().to_string();
+        } else if (public_url_overridden || (panel_port.is_some() && had_local_public_url))
+            && (s.web_redirect_uri.trim().is_empty() || is_local_url(&s.web_redirect_uri))
+        {
+            s.web_redirect_uri = oauth_callback(&s.web_public_url);
+        }
+        s.web_redirect_uri = s.web_redirect_uri.trim().to_string();
+        if let Some(origins) = env_non_blank("WEB_ALLOWED_ORIGINS") {
+            s.web_allowed_origins = origins
+                .split(',')
+                .map(trim_url)
+                .filter(|origin| !origin.is_empty())
+                .collect();
+        }
+        s.web_allowed_origins = s
+            .web_allowed_origins
+            .iter()
+            .map(|origin| trim_url(origin))
+            .filter(|origin| is_http_url(origin))
+            .collect();
+        if is_http_url(&s.web_public_url) && !s.web_allowed_origins.contains(&s.web_public_url) {
+            s.web_allowed_origins.push(s.web_public_url.clone());
+        }
+        if s.web_allowed_origins.is_empty() {
+            s.web_allowed_origins.push(s.web_public_url.clone());
+        }
+        if let Some(value) =
+            env_non_blank("WEB_SECURE_COOKIES").and_then(|value| parse_env_bool(&value))
+        {
+            s.web_secure_cookies = value;
+        } else if s.web_public_url.starts_with("https://") {
+            s.web_secure_cookies = true;
+        }
+        if let Some(value) =
+            env_non_blank("WEB_TRUST_PROXY").and_then(|value| parse_env_bool(&value))
+        {
+            s.web_trust_proxy = value;
+        }
+        if let Some(value) = env_non_blank("WEB_HSTS").and_then(|value| parse_env_bool(&value)) {
+            s.web_hsts = value;
+        }
         s
     }
 
@@ -734,6 +850,29 @@ impl Settings {
             issues.push(format!(
                 "web.port = {} musi byc w zakresie 1-65535.",
                 self.web_port
+            ));
+        }
+        let host = self.web_host.trim();
+        if host.is_empty()
+            || host.contains("://")
+            || host.contains('/')
+            || host.chars().any(char::is_whitespace)
+        {
+            issues.push(format!(
+                "web.host = '{}' powinno byc adresem IP lub nazwa hosta (np. 0.0.0.0).",
+                self.web_host
+            ));
+        }
+        if !is_http_url(&self.web_public_url) {
+            issues.push(format!(
+                "web.public-url = '{}' powinno zaczynac sie od http:// lub https://.",
+                self.web_public_url
+            ));
+        }
+        if !is_http_url(&self.web_redirect_uri) {
+            issues.push(format!(
+                "web.oauth.redirect-uri = '{}' powinno zaczynac sie od http:// lub https://.",
+                self.web_redirect_uri
             ));
         }
         if !matches!(self.web_auth_mode.as_str(), "oauth" | "password") {
