@@ -129,7 +129,7 @@ cargo build --locked --release
 cargo audit
 ```
 
-Workflow GitHub Actions (`.github/workflows/ci.yml`) uruchamia te kroki na Windows i Linux, audyt zaleznosci oraz smoke-test benchmarkow na Linux. Wersja toolchainu jest przypieta w `rust-toolchain.toml`.
+Workflow GitHub Actions (`.github/workflows/ci.yml`) uruchamia te kroki na Windows i Linux, audyt zaleznosci oraz smoke-test benchmarkow na Linux. Wersja toolchainu w CI jest przypieta do `1.99.1`; lokalnie uzywany jest domyslny toolchain rustup (na Windows: `stable-x86_64-pc-windows-gnu`, ktory nie wymaga linkera MSVC).
 
 ## Monitoring
 
