@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
+use futures::future::join_all;
 use serenity::all::{
     ButtonStyle, CommandInteraction, CommandOptionType, ComponentInteraction, Context, CreateActionRow,
     CreateButton, CreateCommand, CreateCommandOption, GuildId, UserId,
@@ -146,7 +148,13 @@ async fn handle_top(ctx: &Context, command: &CommandInteraction) {
         edit_panel(ctx, command, panel).await;
         return;
     }
-    let panel = build_top_panel(ctx, command.guild_id, command.member.as_deref().map(|m| m.user.id), 0);
+    let panel = build_top_panel(
+        ctx,
+        command.guild_id,
+        command.member.as_deref().map(|m| m.user.id),
+        0,
+    )
+    .await;
     let panel = match panel {
         Some(panel) => panel,
         None => ui::warn("Ranking jest pusty").footer(),
@@ -154,7 +162,51 @@ async fn handle_top(ctx: &Context, command: &CommandInteraction) {
     edit_panel(ctx, command, panel).await;
 }
 
-fn build_top_panel(ctx: &Context, guild_id: Option<GuildId>, me_id: Option<UserId>, page: usize) -> Option<ui::Panel> {
+fn fallback_avatar_url(user_id: &str, icon_url: &str) -> String {
+    user_id
+        .parse::<u64>()
+        .ok()
+        .map(|id| format!("https://cdn.discordapp.com/embed/avatars/{}.png", (id >> 22) % 6))
+        .unwrap_or_else(|| icon_url.to_string())
+}
+
+async fn resolve_ranking_avatars(
+    ctx: &Context,
+    guild: Option<&serenity::all::Guild>,
+    user_ids: &[String],
+) -> HashMap<String, String> {
+    let tasks = user_ids.iter().map(|user_id| async move {
+        let Some(id) = user_id.parse::<u64>().ok().map(UserId::new) else {
+            return (user_id.clone(), None);
+        };
+        if let Some(guild) = guild
+            && let Some(member) = guild.members.get(&id)
+        {
+            return (user_id.clone(), Some(member_avatar(member)));
+        }
+        if let Some(guild) = guild
+            && let Ok(member) = ctx.http.get_member(guild.id, id).await
+        {
+            return (user_id.clone(), Some(member_avatar(&member)));
+        }
+        match ctx.http.get_user(id).await {
+            Ok(user) => (user_id.clone(), Some(avatar_url(&user))),
+            Err(_) => (user_id.clone(), None),
+        }
+    });
+    join_all(tasks)
+        .await
+        .into_iter()
+        .filter_map(|(user_id, avatar)| avatar.map(|url| (user_id, url)))
+        .collect()
+}
+
+async fn build_top_panel(
+    ctx: &Context,
+    guild_id: Option<GuildId>,
+    me_id: Option<UserId>,
+    page: usize,
+) -> Option<ui::Panel> {
     let state = crate::state::state();
     let top = state.levels.top_total(TOP_LIMIT);
     if top.is_empty() {
@@ -173,6 +225,17 @@ fn build_top_panel(ctx: &Context, guild_id: Option<GuildId>, me_id: Option<UserI
     );
     let total_xp: i64 = top.iter().map(|(_, e)| e.total()).sum();
     let average = total_xp / top.len() as i64;
+    let start = current_page * TOP_PAGE_SIZE;
+    let end = (start + TOP_PAGE_SIZE).min(top.len());
+    let page_entries = &top[start..end];
+    let me = me_id.map(|id| id.get().to_string());
+    let mut avatar_ids: Vec<String> = page_entries.iter().map(|(id, _)| id.clone()).collect();
+    if let Some(me) = &me
+        && !avatar_ids.contains(me)
+    {
+        avatar_ids.push(me.clone());
+    }
+    let avatars = resolve_ranking_avatars(ctx, guild.as_ref(), &avatar_ids).await;
     let mut panel = ui::brand("")
         .section(&icon_url, header)
         .separator()
@@ -182,18 +245,9 @@ fn build_top_panel(ctx: &Context, guild_id: Option<GuildId>, me_id: Option<UserI
         ))
         .separator();
     let medals = ["🥇", "🥈", "🥉"];
-    let start = current_page * TOP_PAGE_SIZE;
-    let end = (start + TOP_PAGE_SIZE).min(top.len());
-    for (i, (user_id, entry)) in top[start..end].iter().enumerate() {
+    for (i, (user_id, entry)) in page_entries.iter().enumerate() {
         let place = start + i + 1;
         let icon = if place <= 3 { medals[place - 1].to_string() } else { format!("`#{place:02}`") };
-        let member = guild.as_ref().and_then(|g| {
-            user_id
-                .parse::<u64>()
-                .ok()
-                .map(UserId::new)
-                .and_then(|id| g.members.get(&id).cloned())
-        });
         let mention = format!("<@{user_id}>");
         let text = format!(
             "### {icon}〡{mention}\n`💬` poziom **{}** • `🔊` poziom **{}** • **{} XP**",
@@ -201,14 +255,13 @@ fn build_top_panel(ctx: &Context, guild_id: Option<GuildId>, me_id: Option<UserI
             entry.voice_level,
             entry.total()
         );
-        if let Some(member) = &member {
-            panel = panel.section(member_avatar(member), text);
-        } else {
-            panel = panel.section(&icon_url, text);
-        }
+        let avatar = avatars
+            .get(user_id)
+            .cloned()
+            .unwrap_or_else(|| fallback_avatar_url(user_id, &icon_url));
+        panel = panel.section(avatar, text);
     }
     panel = panel.separator();
-    let me = me_id.map(|id| id.get().to_string());
     let self_text = if let Some(me) = &me {
         match state.levels.snapshot(me) {
             Some(mine) => format!(
@@ -224,10 +277,10 @@ fn build_top_panel(ctx: &Context, guild_id: Option<GuildId>, me_id: Option<UserI
         "### `📍`〡Twoja pozycja\nNie masz jeszcze XP — napisz coś na czacie!".to_string()
     };
     if let Some(me) = &me {
-        let avatar = guild
-            .as_ref()
-            .and_then(|g| me.parse::<u64>().ok().map(UserId::new).and_then(|id| g.members.get(&id).map(member_avatar)))
-            .unwrap_or_else(|| icon_url.clone());
+        let avatar = avatars
+            .get(me)
+            .cloned()
+            .unwrap_or_else(|| fallback_avatar_url(me, &icon_url));
         panel = panel.section(avatar, self_text);
     } else {
         panel = panel.text(self_text);
@@ -272,6 +325,7 @@ impl ButtonHandler for TopButton {
                 Some(interaction.user.id),
                 page,
             )
+            .await
             .unwrap_or_else(|| ui::warn("Ranking jest pusty").footer());
             component_update_panel(ctx, interaction, panel).await;
         })
