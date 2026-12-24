@@ -86,6 +86,7 @@ pub enum PeriodType {
     LastYear,
     All,
     CustomMonth,
+    CustomRange,
 }
 
 impl PeriodType {
@@ -100,6 +101,7 @@ impl PeriodType {
             PeriodType::LastYear => "LAST_YEAR",
             PeriodType::All => "ALL",
             PeriodType::CustomMonth => "CUSTOM_MONTH",
+            PeriodType::CustomRange => "CUSTOM_RANGE",
         }
     }
 
@@ -194,6 +196,18 @@ impl AnalyticsPeriod {
             }
             PeriodType::ThisYear => Some(AnalyticsPeriod::year(self.start.year() - 1)),
             PeriodType::LastYear => Some(AnalyticsPeriod::year(self.start.year() - 2)),
+            PeriodType::CustomRange => {
+                let days = (self.end_exclusive - self.start).num_days().max(1);
+                let start = self.start - Duration::days(days);
+                let end = self.start;
+                Some(AnalyticsPeriod::new(
+                    PeriodType::CustomRange,
+                    start,
+                    end,
+                    format!("Poprzedni okres: {start} – {}", end - Duration::days(1)),
+                    format!("custom:{start}:{}", end - Duration::days(1)),
+                ))
+            }
             PeriodType::All => None,
         }
     }
@@ -231,8 +245,50 @@ impl AnalyticsPeriod {
             };
             return AnalyticsPeriod::month_ym(year, month);
         }
-        match option.unwrap_or("this_month") {
+        let raw_option = option.unwrap_or("this_month").trim();
+        if let Some(rest) = raw_option.strip_prefix("custom:") {
+            let mut parts = rest.split(':');
+            if let (Some(from), Some(to)) = (parts.next(), parts.next())
+                && let (Some(start), Some(end_inclusive)) = (parse_date(from), parse_date(to))
+                && end_inclusive >= start
+            {
+                let days = (end_inclusive - start).num_days();
+                if days <= 3700 {
+                    let end_exclusive = end_inclusive + Duration::days(1);
+                    return AnalyticsPeriod::new(
+                        PeriodType::CustomRange,
+                        start,
+                        end_exclusive,
+                        format!("{start} – {end_inclusive}"),
+                        format!("custom:{start}:{end_inclusive}"),
+                    );
+                }
+            }
+        }
+        match raw_option {
             "today" => AnalyticsPeriod::day(today),
+            "yesterday" => AnalyticsPeriod::day(today - Duration::days(1)),
+            "last_7_days" => AnalyticsPeriod::new(
+                PeriodType::CustomRange,
+                today - Duration::days(6),
+                today + Duration::days(1),
+                "Ostatnie 7 dni".into(),
+                "last_7_days".into(),
+            ),
+            "last_30_days" => AnalyticsPeriod::new(
+                PeriodType::CustomRange,
+                today - Duration::days(29),
+                today + Duration::days(1),
+                "Ostatnie 30 dni".into(),
+                "last_30_days".into(),
+            ),
+            "last_90_days" => AnalyticsPeriod::new(
+                PeriodType::CustomRange,
+                today - Duration::days(89),
+                today + Duration::days(1),
+                "Ostatnie 90 dni".into(),
+                "last_90_days".into(),
+            ),
             "this_week" => AnalyticsPeriod::week(today),
             "last_week" => AnalyticsPeriod::week(today - Duration::days(7)),
             "last_month" => {

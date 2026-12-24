@@ -22,7 +22,7 @@ fn cache() -> &'static Mutex<HashMap<String, CachedSnapshot>> {
 
 pub fn period_key(period: Option<&str>, month: Option<i32>, year: Option<i32>) -> String {
     if let Some(period) = period.filter(|value| !value.trim().is_empty())
-        && (period.starts_with("month:") || period.starts_with("week:") || period.starts_with("year:"))
+        && (period.starts_with("month:") || period.starts_with("week:") || period.starts_with("year:") || period.starts_with("custom:"))
         && month.is_none()
     {
         return period.trim().to_string();

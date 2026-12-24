@@ -5,3 +5,5 @@ data/backups/
 data/message-logs/
 data/*.db*
 /data/
+
+/frontend/node_modules

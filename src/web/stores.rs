@@ -1,3 +1,4 @@
+#![allow(clippy::collapsible_if, clippy::collapsible_match)]
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -983,9 +984,19 @@ fn default_user_theme() -> Value {
         "iconScale": 1.0,
         "animations": "full",
         "chartAnimations": true,
+        "borderStyle": "solid",
+        "dashboardLayout": "default",
+        "dashboardWidgets": [],
+        "sidebarFavorites": [],
+        "sidebarRecent": [],
+        "sidebarOrder": [],
+        "sidebarSections": {},
+        "sidebarCompact": false,
+        "tablePreferences": {},
+        "notificationPreferences": {},
         "revision": 0,
         "updatedAt": 0,
-        "schemaVersion": 1,
+        "schemaVersion": 2,
     })
 }
 
@@ -1104,6 +1115,12 @@ const COLOR_KEYS: &[&str] = &[
     "primaryBorder",
     "primaryFocus",
     "primaryMuted",
+    "neutral",
+    "neutralContent",
+    "base100",
+    "base200",
+    "base300",
+    "baseContent",
 ];
 
 const FONTS: &[&str] = &[
@@ -1278,9 +1295,82 @@ pub fn appearance_patch(
                         let value = super::common::f64_value(value).unwrap_or(current);
                         prefs["inputRadius"] = json!(clamp_f64(value, 0.0, 16.0) as i64);
                     }
-                    "sidebarCollapsed" | "borders" | "chartAnimations" => {
+                    "sidebarCollapsed" | "borders" | "chartAnimations" | "sidebarCompact" => {
                         if let Some(flag) = super::common::bool_value(value) {
                             prefs[key.as_str()] = json!(flag);
+                        }
+                    }
+                    "borderStyle" => {
+                        let text = super::common::string_value(value).unwrap_or_default();
+                        let valid = match text.as_str() {
+                            "solid" | "dashed" | "none" => text,
+                            _ => "solid".to_string(),
+                        };
+                        prefs["borderStyle"] = json!(valid);
+                    }
+                    "dashboardLayout" => {
+                        let text = super::common::string_value(value).unwrap_or_default();
+                        let valid = match text.as_str() {
+                            "default" | "compact" | "wide" => text,
+                            _ => "default".to_string(),
+                        };
+                        prefs["dashboardLayout"] = json!(valid);
+                    }
+                    "dashboardWidgets" => {
+                        if let Some(list) = value.as_array() {
+                            let mut clean = Vec::new();
+                            for item in list.iter().take(30) {
+                                if let Some(name) = item.as_str() {
+                                    let name = name.trim();
+                                    if !name.is_empty() && name.len() <= 48 {
+                                        clean.push(json!(name));
+                                    }
+                                } else if let Some(obj) = item.as_object() {
+                                    let id = obj.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                                    if id.is_empty() || id.len() > 48 {
+                                        continue;
+                                    }
+                                    let size = obj.get("size").and_then(Value::as_str).unwrap_or("medium");
+                                    let size = match size {
+                                        "small" | "medium" | "large" | "wide" | "full" => size,
+                                        _ => "medium",
+                                    };
+                                    clean.push(json!({ "id": id, "size": size }));
+                                }
+                            }
+                            prefs["dashboardWidgets"] = Value::Array(clean);
+                        }
+                    }
+                    "sidebarFavorites" | "sidebarRecent" | "sidebarOrder" => {
+                        if let Some(list) = value.as_array() {
+                            let limit = if key == "sidebarRecent" { 12 } else { 80 };
+                            let clean: Vec<Value> = list
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|item| !item.is_empty() && item.len() <= 96)
+                                .take(limit)
+                                .map(|item| json!(item))
+                                .collect();
+                            prefs[key.as_str()] = Value::Array(clean);
+                        }
+                    }
+                    "sidebarSections" | "notificationPreferences" => {
+                        if let Some(obj) = value.as_object() {
+                            let mut clean = Map::new();
+                            for (section, flag) in obj.iter().take(64) {
+                                if section.len() <= 64
+                                    && let Some(flag) = super::common::bool_value(flag)
+                                {
+                                    clean.insert(section.clone(), json!(flag));
+                                }
+                            }
+                            prefs[key.as_str()] = Value::Object(clean);
+                        }
+                    }
+                    "tablePreferences" => {
+                        if value.is_object() && value.to_string().len() <= 16_384 {
+                            prefs["tablePreferences"] = value.clone();
                         }
                     }
                     _ => {}

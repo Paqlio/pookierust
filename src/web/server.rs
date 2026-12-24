@@ -1,3 +1,4 @@
+#![allow(clippy::collapsible_if)]
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,7 +29,7 @@ use super::common::{
     safe_download_name, str_list, str_of, str_opt, string_value, truncate_chars,
     truncate_suffix, valid_id,
 };
-use super::{analytics as web_analytics, anime, common, release, security, stores};
+use super::{analytics as web_analytics, anime, common, release, security, stores, versioning};
 
 // ------------------------------------------------------------------ module
 
@@ -984,6 +985,12 @@ async fn dispatch(
     if path == "/api/v1/system/diagnostics" {
         return system_diagnostics(&session, &method).await;
     }
+    if path == "/api/v1/system/logs" {
+        return system_logs(&session, &query, false).await;
+    }
+    if path == "/api/v1/system/logs/groups" {
+        return system_logs(&session, &query, true).await;
+    }
     if path == "/api/v1/events" {
         if method != Method::GET {
             return method_not_allowed(Some("GET"));
@@ -1013,7 +1020,14 @@ async fn dispatch(
         let resource = parts[1];
         let rest = &parts[2..];
         let response = match resource {
-            "dashboard" => dashboard(&ctx),
+            "dashboard" => {
+                if rest.first() == Some(&"widgets") {
+                    dashboard_widgets(&ctx)
+                } else {
+                    dashboard(&ctx)
+                }
+            }
+            "activity" => guild_activity(&ctx, &query),
             "commands" => commands_resource(&ctx, &method, &query),
             "collection" => collection_api(&ctx, rest, &method, &body).await,
             "economy" => economy_api(&ctx, &method, &body).await,
@@ -1058,7 +1072,7 @@ async fn dispatch(
             "moderation" => moderation_api(&ctx, rest).await,
             "tempvoice" => tempvoice_resource(&ctx, &method, &query, &body).await,
             "questions" => questions_resource(&ctx, rest, &method, &query, &body).await,
-            "config" => config_resource(&ctx, rest, &method, &body).await,
+            "config" => config_resource(&ctx, rest, &method, &query, &body).await,
             "messages" => messages_resource(&ctx, &method, &query, &body).await,
             _ => error(StatusCode::NOT_FOUND, "not_found", "Nie znaleziono endpointu."),
         };
@@ -1779,6 +1793,571 @@ fn dashboard(ctx: &GuildContext) -> Response {
     }))
 }
 
+async fn system_logs(session: &Session, query: &HashMap<String, String>, grouped: bool) -> Response {
+    let Some(ctx) = any_member(session).await else {
+        return forbidden();
+    };
+    if !ctx.has(security::SYSTEM_VIEW) {
+        return forbidden();
+    }
+    let level = q(query, "level", "");
+    let module = q(query, "module", "");
+    let search = q(query, "q", "");
+    let limit = clamp_i64(q_int(query, "limit", 200), 1, 500) as usize;
+    if grouped {
+        ok(json!({ "items": crate::logging::grouped_logs(level, module, search, limit) }))
+    } else {
+        ok(json!({ "items": crate::logging::recent_logs(level, module, search, limit) }))
+    }
+}
+
+fn dashboard_widgets(ctx: &GuildContext) -> Response {
+    if !ctx.has(security::DASHBOARD_VIEW) {
+        return forbidden();
+    }
+    let guild = &ctx.guild;
+    let guild_id = ctx.guild_id();
+    let now = now();
+    let today = web_analytics::snapshot(&guild_id, "today", None, None, Some(&ctx.member_id()), Some(guild));
+    let economy = crate::storage::economy::dashboard_data(&guild_id);
+    let progression = crate::storage::progression::dashboard_data(&guild_id);
+    let process = crate::utils::sysinfo::stats();
+    let metrics = crate::metrics::snapshot();
+    let modules_map = crate::module_manager().status();
+    let modules: Vec<Value> = modules_map.iter().map(|(name, active)| json!({ "name": name, "active": active })).collect();
+    let active_modules = modules_map.values().filter(|active| **active).count();
+    let warnings_count = state().warnings.read(|map| map.values().map(|values| values.len() as i64).sum::<i64>());
+    let recent_audit: Vec<Value> = stores::audit_list(Some(&guild_id), 10, 0)
+        .into_iter()
+        .map(|entry| json!({
+            "id": str_of(&entry, "id", ""),
+            "action": str_of(&entry, "action", ""),
+            "module": str_of(&entry, "module", ""),
+            "actorId": str_of(&entry, "actorId", ""),
+            "target": str_of(&entry, "target", ""),
+            "timestamp": i64_of(&entry, "timestamp", 0),
+        }))
+        .collect();
+    let giveaways: Vec<Value> = state().giveaways.read(|map| {
+        map.iter()
+            .filter(|(_, item)| guild_channel(guild, &item.channel_id).is_some())
+            .take(5)
+            .map(|(id, item)| json!({
+                "id": id,
+                "prize": item.prize,
+                "channelId": item.channel_id,
+                "participants": item.participants.len(),
+                "endUnix": item.end_unix,
+            }))
+            .collect()
+    });
+    let mut popular_characters = Vec::new();
+    if let Some(conn) = crate::storage::collection::shared_connection() {
+        let guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut stmt) = guard.prepare("SELECT character_id,name,series,rarity,favourites,value FROM characters ORDER BY favourites DESC LIMIT 5") {
+            if let Ok(rows) = stmt.query_map([], |row| Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "name": row.get::<_, String>(1)?,
+                "series": row.get::<_, String>(2)?,
+                "rarity": row.get::<_, String>(3)?,
+                "favourites": row.get::<_, i64>(4)?,
+                "value": row.get::<_, i64>(5)?,
+            }))) {
+                popular_characters.extend(rows.flatten());
+            }
+        }
+    }
+    let recent_errors = crate::logging::recent_logs("ERROR", "", "", 8);
+    let commands_total = metrics.get("commandsTotal").and_then(Value::as_u64).unwrap_or(0);
+    let events_total = metrics.get("eventsTotal").and_then(Value::as_u64).unwrap_or(0);
+    let command_errors = metrics.get("commandErrors").and_then(Value::as_u64).unwrap_or(0);
+    let event_errors = metrics.get("eventErrors").and_then(Value::as_u64).unwrap_or(0);
+    let open_tickets = crate::config_snapshot()
+        .ticket_category
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(serenity::all::ChannelId::new)
+        .map(|category_id| guild.viewable_channels.iter().filter(|channel| channel.parent_id == Some(category_id)).count() as i64)
+        .unwrap_or(0);
+    ok(json!({
+        "generatedAt": now,
+        "guild": {
+            "id": guild_id,
+            "name": guild.name.to_string(),
+            "icon": guild.icon_url(),
+            "members": guild.member_count.get(),
+            "membersCached": guild.members.len(),
+            "channels": guild.viewable_channels.len(),
+            "roles": guild.roles.len(),
+        },
+        "today": today,
+        "economy": economy.get("stats").cloned().unwrap_or(json!({})),
+        "progression": {
+            "auctions": progression.get("auctions").and_then(|v| v.get("stats")).cloned().unwrap_or(json!({})),
+            "quests": progression.get("quests").and_then(|v| v.get("stats")).cloned().unwrap_or(json!({})),
+            "inventory": progression.get("inventory").and_then(|v| v.get("stats")).cloned().unwrap_or(json!({})),
+            "questAnalytics": progression.get("quests").and_then(|v| v.get("analytics")).cloned().unwrap_or(json!({})),
+        },
+        "moderation": { "warnings": warnings_count, "openTickets": open_tickets },
+        "system": {
+            "online": crate::runtime::context().is_some(),
+            "uptimeMs": process_uptime_ms(),
+            "cpuPercent": (process.cpu_percent * 10.0).round() / 10.0,
+            "memoryUsed": process.memory_used,
+            "memoryTotal": process.memory_total,
+            "threads": process.threads,
+            "gatewayPing": crate::metrics::gateway_ping_ms(),
+            "renderActive": crate::metrics::render_active(),
+            "renderPending": crate::metrics::render_pending(),
+            "commandsTotal": commands_total,
+            "eventsTotal": events_total,
+            "errors": command_errors + event_errors,
+            "modulesActive": active_modules,
+            "modulesTotal": modules_map.len(),
+            "jobsRunning": stores::job_running(),
+            "jobsTotal": stores::job_total(),
+        },
+        "modules": modules,
+        "popularCharacters": popular_characters,
+        "scheduledGiveaways": giveaways,
+        "recentAudit": recent_audit,
+        "recentErrors": recent_errors,
+    }))
+}
+
+fn activity_filter_allowed(entry: &Value, module: &str, category: &str, term: &str, user_id: &str) -> bool {
+    if !category.is_empty() && entry.get("category").and_then(Value::as_str) != Some(category) {
+        return false;
+    }
+    if !module.is_empty() {
+        let entry_module = entry.get("module").and_then(Value::as_str).unwrap_or("").to_lowercase();
+        let entry_category = entry.get("category").and_then(Value::as_str).unwrap_or("").to_lowercase();
+        if entry_module != module && entry_category != module {
+            return false;
+        }
+    }
+    if !user_id.is_empty() {
+        let matches_user = ["userId", "actorId"].iter().any(|key| entry.get(*key).and_then(Value::as_str) == Some(user_id));
+        if !matches_user {
+            return false;
+        }
+    }
+    if !term.is_empty() {
+        let blob = format!(
+            "{} {} {} {} {}",
+            entry.get("title").and_then(Value::as_str).unwrap_or(""),
+            entry.get("detail").and_then(Value::as_str).unwrap_or(""),
+            entry.get("module").and_then(Value::as_str).unwrap_or(""),
+            entry.get("userId").and_then(Value::as_str).unwrap_or(""),
+            entry.get("actorId").and_then(Value::as_str).unwrap_or("")
+        )
+        .to_lowercase();
+        if !blob.contains(term) {
+            return false;
+        }
+    }
+    true
+}
+
+fn guild_activity(ctx: &GuildContext, query: &HashMap<String, String>) -> Response {
+    let can_audit = ctx.has(security::AUDIT_VIEW);
+    let can_economy = ctx.has(security::COMMANDS_MANAGE) || ctx.has(security::SYSTEM_VIEW);
+    let can_moderation = ctx.has(security::MODERATION_VIEW);
+    let can_dashboard = ctx.has(security::DASHBOARD_VIEW);
+    if !can_audit && !can_economy && !can_moderation && !can_dashboard {
+        return forbidden();
+    }
+    let guild_id = ctx.guild_id();
+    let limit = clamp_i64(q_int(query, "limit", 100), 1, 300) as usize;
+    let module = q(query, "module", "").to_lowercase();
+    let category = q(query, "category", "").to_lowercase();
+    let term = q(query, "q", "").trim().to_lowercase();
+    let user_id = q(query, "userId", "").trim().to_string();
+    let from = q_int(query, "from", 0);
+    let to = q_int(query, "to", 0);
+    let mut events: Vec<Value> = Vec::new();
+    if can_audit || can_dashboard {
+        for entry in stores::audit_list(Some(&guild_id), 300, 0) {
+            let timestamp = i64_of(&entry, "timestamp", 0);
+            events.push(json!({
+                "id": format!("audit:{}", str_of(&entry, "id", "")),
+                "category": "audit",
+                "module": str_of(&entry, "module", "system"),
+                "type": str_of(&entry, "action", "audit"),
+                "title": str_of(&entry, "action", "Akcja administracyjna"),
+                "detail": format!("{} {}", str_of(&entry, "target", ""), str_of(&entry, "reason", "")).trim().to_string(),
+                "actorId": str_of(&entry, "actorId", ""),
+                "userId": str_of(&entry, "target", ""),
+                "timestamp": timestamp,
+                "link": null,
+            }));
+        }
+    }
+    if can_moderation {
+        let warnings: Vec<Value> = state().warnings.read(|map| {
+            let mut list = Vec::new();
+            for (user_id, entries) in map.iter().take(500) {
+                for (index, item) in entries.iter().enumerate().take(50) {
+                    list.push(json!({
+                        "id": format!("warning:{user_id}:{index}"),
+                        "category": "moderation",
+                        "module": "moderation",
+                        "type": "warning",
+                        "title": "Ostrzeżenie",
+                        "detail": item.reason,
+                        "actorId": item.moderator,
+                        "userId": user_id,
+                        "timestamp": item.at,
+                        "link": format!("users/{user_id}"),
+                    }));
+                }
+            }
+            list
+        });
+        events.extend(warnings);
+    }
+    if can_economy {
+        if let Some(conn) = crate::storage::collection::shared_connection() {
+            let guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(mut stmt) = guard.prepare("SELECT id,user_id,amount,kind,module,reason,created_at FROM economy_transactions WHERE guild_id=?1 ORDER BY created_at DESC LIMIT 200") {
+                if let Ok(rows) = stmt.query_map(rusqlite::params![guild_id], |row| {
+                    let id: String = row.get(0)?;
+                    let amount: i64 = row.get(2)?;
+                    Ok(json!({
+                        "id": format!("economy:{id}"),
+                        "category": "economy",
+                        "module": "economy",
+                        "type": row.get::<_, String>(3)?,
+                        "title": format!("Transakcja: {} {}", if amount >= 0 { "+" } else { "" }, amount),
+                        "detail": row.get::<_, String>(5)?,
+                        "userId": row.get::<_, String>(1)?,
+                        "actorId": row.get::<_, String>(1)?,
+                        "timestamp": row.get::<_, i64>(6)?,
+                        "link": null,
+                    }))
+                }) {
+                    events.extend(rows.flatten());
+                }
+            }
+            if let Ok(mut stmt) = guard.prepare("SELECT id,user_id,definition_id,amount,kind,module,reason,created_at FROM inventory_transactions WHERE guild_id=?1 ORDER BY id DESC LIMIT 150") {
+                if let Ok(rows) = stmt.query_map(rusqlite::params![guild_id], |row| {
+                    let id: i64 = row.get(0)?;
+                    Ok(json!({
+                        "id": format!("inventory:{id}"),
+                        "category": "inventory",
+                        "module": "inventory",
+                        "type": row.get::<_, String>(4)?,
+                        "title": format!("Ekwipunek: {} x{}", row.get::<_, String>(2)?, row.get::<_, i64>(3)?),
+                        "detail": row.get::<_, String>(6)?,
+                        "userId": row.get::<_, String>(1)?,
+                        "actorId": row.get::<_, String>(1)?,
+                        "timestamp": row.get::<_, i64>(7)?,
+                        "link": null,
+                    }))
+                }) {
+                    events.extend(rows.flatten());
+                }
+            }
+            if let Ok(mut stmt) = guard.prepare("SELECT auction_id,seller_id,winner_id,final_price,fee,seller_amount,status,created_at FROM auction_settlements WHERE guild_id=?1 ORDER BY id DESC LIMIT 100") {
+                if let Ok(rows) = stmt.query_map(rusqlite::params![guild_id], |row| {
+                    let auction_id: String = row.get(0)?;
+                    let status: String = row.get(6)?;
+                    Ok(json!({
+                        "id": format!("auction:{auction_id}"),
+                        "category": "auction",
+                        "module": "auctions",
+                        "type": status,
+                        "title": format!("Aukcja {auction_id}: {status}"),
+                        "detail": format!("cena {} • prowizja {}", row.get::<_, i64>(3)?, row.get::<_, i64>(4)?),
+                        "sellerId": row.get::<_, String>(1)?,
+                        "userId": row.get::<_, String>(1)?,
+                        "actorId": row.get::<_, String>(1)?,
+                        "timestamp": row.get::<_, i64>(7)?,
+                        "link": null,
+                    }))
+                }) {
+                    events.extend(rows.flatten());
+                }
+            }
+            if let Ok(mut stmt) = guard.prepare("SELECT guild_id,user_id,period_key,kind,ref,claimed_at FROM quest_reward_claims WHERE guild_id=?1 ORDER BY claimed_at DESC LIMIT 100") {
+                if let Ok(rows) = stmt.query_map(rusqlite::params![guild_id], |row| {
+                    let kind: String = row.get(3)?;
+                    let reference: String = row.get(4)?;
+                    Ok(json!({
+                        "id": format!("quest:{kind}:{reference}"),
+                        "category": "quests",
+                        "module": "quests",
+                        "type": kind,
+                        "title": format!("Nagroda zadania: {kind}"),
+                        "detail": format!("okres {} • {}", row.get::<_, String>(2)?, reference),
+                        "userId": row.get::<_, String>(1)?,
+                        "actorId": row.get::<_, String>(1)?,
+                        "timestamp": row.get::<_, i64>(5)?,
+                        "link": null,
+                    }))
+                }) {
+                    events.extend(rows.flatten());
+                }
+            }
+        }
+    }
+    events.retain(|entry| {
+        let ts = entry.get("timestamp").and_then(Value::as_i64).unwrap_or(0);
+        (from <= 0 || ts >= from) && (to <= 0 || ts <= to) && activity_filter_allowed(entry, &module, &category, &term, &user_id)
+    });
+    events.sort_by_key(|entry| std::cmp::Reverse(entry.get("timestamp").and_then(Value::as_i64).unwrap_or(0)));
+    let total = events.len();
+    events.truncate(limit);
+    let mut categories = vec!["audit", "economy", "inventory", "auction", "quests"];
+    if can_moderation { categories.push("moderation"); }
+    ok(json!({ "items": events, "total": total, "limit": limit, "categories": categories }))
+}
+
+fn infer_schema_type(key: &str, value: &Value) -> &'static str {
+    let lower = key.to_lowercase();
+    if lower.contains("channel") { return "discord_channel"; }
+    if lower.contains("role") { return "discord_role"; }
+    if lower.contains("user") && !lower.contains("allow-other-user") { return "discord_user"; }
+    if lower.contains("color") || lower.contains("colour") { return "color"; }
+    if lower.contains("percent") { return "percentage"; }
+    match value {
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => {
+            if lower.contains("seconds") || lower.contains("minutes") || lower.contains("hours") || lower.contains("days") || lower.contains("interval") || lower.contains("retention") || lower.contains("cooldown") || lower.contains("ttl") {
+                "duration"
+            } else {
+                "number"
+            }
+        }
+        Value::Array(_) => "list",
+        Value::Object(_) => "object",
+        _ => "string",
+    }
+}
+
+fn humanize_config_key(key: &str) -> String {
+    let last = key.rsplit('.').next().unwrap_or(key).replace(['_', '-'], " ");
+    let mut chars = last.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => key.to_string(),
+    }
+}
+
+fn describe_config_key(module: &str, key: &str, label: &str) -> String {
+    let lower = key.to_lowercase();
+    if lower.contains("cooldown") { return "Opóźnienie (cooldown) między kolejnymi akcjami lub nagrodami.".into(); }
+    if lower.contains("channel") { return "Identyfikator kanału Discord używanego przez moduł.".into(); }
+    if lower.contains("role") { return "Identyfikator roli Discord używanej przez moduł.".into(); }
+    if lower.contains("retention") { return "Okres przechowywania danych w dniach.".into(); }
+    if lower.contains("enabled") { return "Włącza lub wyłącza daną funkcję modułu.".into(); }
+    if lower.contains("limit") || lower.contains("max") { return "Maksymalny limit konfigurowany dla modułu.".into(); }
+    if lower.contains("token") || lower.contains("secret") || lower.contains("password") { return "Wartość wrażliwa — edycja przez panel jest zablokowana.".into(); }
+    format!("Ustawienie modułu {module}: {label}.")
+}
+
+fn flatten_default_config() -> Map<String, Value> {
+    let mut out = Map::new();
+    if let Ok(parsed) = toml::from_str::<toml::Value>(include_str!("../../resources/config.toml"))
+        && let Ok(value) = serde_json::to_value(parsed)
+    {
+        flatten_config(&value, "", &mut out);
+    }
+    out
+}
+
+fn schema_entries_for_values(module: &str, target: &str, current: &Value, default: &Value, changed_only: bool) -> Vec<Value> {
+    let mut current_flat = Map::new();
+    let mut default_flat = Map::new();
+    flatten_config(current, "", &mut current_flat);
+    flatten_config(default, "", &mut default_flat);
+    let mut keys: Vec<String> = current_flat.keys().cloned().collect();
+    keys.sort();
+    let mut items = Vec::new();
+    for key in keys {
+        let current_value = current_flat.get(&key).cloned().unwrap_or(Value::Null);
+        let default_value = default_flat.get(&key).cloned().unwrap_or(Value::Null);
+        let changed = current_value != default_value;
+        if changed_only && !changed { continue; }
+        let label = humanize_config_key(&key);
+        let key_module = if module.is_empty() { key.split('.').next().unwrap_or("config").to_string() } else { module.to_string() };
+        let schema_type = infer_schema_type(&key, &current_value);
+        let description = describe_config_key(&key_module, &key, &label);
+        let lower = key.to_lowercase();
+        let immutable = lower.contains("token") || lower.contains("secret") || lower.contains("password") || lower.starts_with("web.oauth") || lower.starts_with("web.auth");
+        let mut entry = json!({
+            "id": format!("{target}:{key}"),
+            "key": key,
+            "module": key_module,
+            "target": target,
+            "label": label,
+            "description": description,
+            "type": schema_type,
+            "current": current_value,
+            "default": default_value,
+            "changed": changed,
+            "editable": !immutable && target != "config" || (target == "config" && editable_config_key(&key)),
+            "immutable": immutable,
+            "requires": [],
+        });
+        if lower.ends_with("auth-mode") || lower.ends_with("log-level") || lower.ends_with("deploy-env") || lower.ends_with("reset-timezone") || lower.ends_with("timezone") {
+            let options = match () {
+                _ if lower.ends_with("auth-mode") => json!(["discord", "password", "hybrid"]),
+                _ if lower.ends_with("log-level") => json!(["trace", "debug", "info", "warn", "error"]),
+                _ if lower.ends_with("deploy-env") => json!(["production", "staging", "development"]),
+                _ => json!([]),
+            };
+            entry["options"] = options;
+        }
+        items.push(entry);
+    }
+    items
+}
+
+fn config_schema_entries(guild_id: &str) -> Vec<Value> {
+    let current = config_settings_value();
+    let mut defaults = Map::new();
+    for (key, value) in flatten_default_config() {
+        defaults.insert(key, value);
+    }
+    let default_value = Value::Object(defaults);
+    let mut items = schema_entries_for_values("", "config", &current, &default_value, false);
+    let modules: [(&str, &str, Value, Value); 5] = [
+        (
+            "economy",
+            "economy",
+            serde_json::to_value(crate::storage::economy::get_settings(guild_id)).unwrap_or(json!({})),
+            serde_json::to_value(crate::storage::economy::EconomySettings::default()).unwrap_or(json!({})),
+        ),
+        (
+            "anime_collection",
+            "collection",
+            serde_json::to_value(crate::storage::collection::get_settings(guild_id)).unwrap_or(json!({})),
+            serde_json::to_value(crate::storage::collection::CollectionSettings::default()).unwrap_or(json!({})),
+        ),
+        (
+            "auctions",
+            "auction",
+            serde_json::to_value(crate::storage::progression::auction_settings(guild_id)).unwrap_or(json!({})),
+            serde_json::to_value(crate::storage::progression::AuctionSettings::default()).unwrap_or(json!({})),
+        ),
+        (
+            "quests",
+            "quests",
+            serde_json::to_value(crate::storage::progression::quest_settings(guild_id)).unwrap_or(json!({})),
+            serde_json::to_value(crate::storage::progression::QuestSettings::default()).unwrap_or(json!({})),
+        ),
+        (
+            "effects",
+            "effects",
+            serde_json::to_value(crate::storage::progression::effect_settings(guild_id)).unwrap_or(json!({})),
+            serde_json::to_value(crate::storage::progression::EffectSettings::default()).unwrap_or(json!({})),
+        ),
+    ];
+    for (module, target, current, default) in modules {
+        items.extend(schema_entries_for_values(module, target, &current, &default, false));
+    }
+    items
+}
+
+fn record_config_version(guild_id: &str, actor_id: &str, module: &str, before: &Value, after: &Value, reason: &str) {
+    let version = versioning::record(guild_id, actor_id, module, before, after, reason);
+    if version > 0 {
+        stores::audit_record(
+            guild_id,
+            actor_id,
+            "config.version",
+            module,
+            Some(&format!("v{version}")),
+            None,
+            Some(reason),
+            Some("success"),
+            (!reason.trim().is_empty()).then_some(reason),
+        );
+        broadcast_event("config.updated", json!({ "guildId": guild_id, "module": module, "version": version }));
+    }
+}
+
+fn restore_config_version(ctx: &GuildContext, module: &str, snapshot: &Value, keys: &[String], reason: &str) -> Result<Vec<Value>, String> {
+    let guild_id = ctx.guild_id();
+    let actor = ctx.member_id();
+    match module {
+        "config" => {
+            let current = config_settings_value();
+            let allowed: std::collections::HashSet<String> = config_schema_entries(&guild_id)
+                .into_iter()
+                .filter(|entry| entry.get("target").and_then(Value::as_str) == Some("config") && entry.get("editable").and_then(Value::as_bool).unwrap_or(false))
+                .filter_map(|entry| entry.get("key").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            let mut candidate = current.as_object().cloned().unwrap_or_default();
+            if let Some(map) = snapshot.as_object() {
+                for (key, value) in map {
+                    if !allowed.contains(key) || !editable_config_key(key) { continue; }
+                    if !keys.is_empty() && !keys.contains(key) { continue; }
+                    candidate.insert(key.clone(), value.clone());
+                }
+            }
+            let candidate = Value::Object(candidate);
+            let changes = versioning::diff(&current, &candidate);
+            if changes.is_empty() { return Ok(changes); }
+            for change in &changes {
+                if let Some(key) = change.get("key").and_then(Value::as_str)
+                    && let Some(value) = candidate.get(key)
+                {
+                    state().config.set(key, value.clone());
+                }
+            }
+            state().config.save();
+            state().reload_settings();
+            let after = config_settings_value();
+            record_config_version(&guild_id, &actor, "config", &current, &after, reason);
+            Ok(changes)
+        }
+        "economy" => {
+            let before = serde_json::to_value(crate::storage::economy::get_settings(&guild_id)).unwrap_or(json!({}));
+            let settings: crate::storage::economy::EconomySettings = serde_json::from_value(snapshot.clone()).map_err(|e| format!("Nieprawidłowy snapshot ekonomii: {e}"))?;
+            crate::storage::economy::save_settings(&guild_id, &settings).map_err(|e| e.to_string())?;
+            let after = serde_json::to_value(&settings).unwrap_or(json!({}));
+            record_config_version(&guild_id, &actor, "economy", &before, &after, reason);
+            Ok(versioning::diff(&before, &after))
+        }
+        "collection" => {
+            let before = serde_json::to_value(crate::storage::collection::get_settings(&guild_id)).unwrap_or(json!({}));
+            let settings: crate::storage::collection::CollectionSettings = serde_json::from_value(snapshot.clone()).map_err(|e| format!("Nieprawidłowy snapshot kolekcji: {e}"))?;
+            crate::storage::collection::save_settings(&guild_id, &settings)?;
+            let after = serde_json::to_value(&settings).unwrap_or(json!({}));
+            record_config_version(&guild_id, &actor, "collection", &before, &after, reason);
+            Ok(versioning::diff(&before, &after))
+        }
+        "auctions" => {
+            let before = serde_json::to_value(crate::storage::progression::auction_settings(&guild_id)).unwrap_or(json!({}));
+            let settings: crate::storage::progression::AuctionSettings = serde_json::from_value(snapshot.clone()).map_err(|e| format!("Nieprawidłowy snapshot aukcji: {e}"))?;
+            crate::storage::progression::save_auction_settings(&guild_id, &settings)?;
+            let after = serde_json::to_value(&settings).unwrap_or(json!({}));
+            record_config_version(&guild_id, &actor, "auctions", &before, &after, reason);
+            Ok(versioning::diff(&before, &after))
+        }
+        "quests" => {
+            let before = serde_json::to_value(crate::storage::progression::quest_settings(&guild_id)).unwrap_or(json!({}));
+            let settings: crate::storage::progression::QuestSettings = serde_json::from_value(snapshot.clone()).map_err(|e| format!("Nieprawidłowy snapshot zadań: {e}"))?;
+            crate::storage::progression::save_quest_settings(&guild_id, &settings)?;
+            let after = serde_json::to_value(&settings).unwrap_or(json!({}));
+            record_config_version(&guild_id, &actor, "quests", &before, &after, reason);
+            Ok(versioning::diff(&before, &after))
+        }
+        "effects" => {
+            let before = serde_json::to_value(crate::storage::progression::effect_settings(&guild_id)).unwrap_or(json!({}));
+            let settings: crate::storage::progression::EffectSettings = serde_json::from_value(snapshot.clone()).map_err(|e| format!("Nieprawidłowy snapshot efektów: {e}"))?;
+            crate::storage::progression::save_effect_settings(&guild_id, &settings)?;
+            let after = serde_json::to_value(&settings).unwrap_or(json!({}));
+            record_config_version(&guild_id, &actor, "effects", &before, &after, reason);
+            Ok(versioning::diff(&before, &after))
+        }
+        other => Err(format!("Nieobsługiwany moduł konfiguracji: {other}")),
+    }
+}
+
 async fn economy_api(ctx: &GuildContext, method: &Method, body: &Bytes) -> Response {
     if !ctx.has(security::COMMANDS_MANAGE) && !ctx.has(security::SYSTEM_VIEW) {
         return forbidden();
@@ -1791,15 +2370,19 @@ async fn economy_api(ctx: &GuildContext, method: &Method, body: &Bytes) -> Respo
                 Ok(value) => value,
                 Err(resp) => return resp,
             };
+            let reason = payload.get("reason").and_then(Value::as_str).unwrap_or("").to_string();
             let value = payload.get("settings").cloned().unwrap_or(payload);
             let settings: crate::storage::economy::EconomySettings = match serde_json::from_value(value) {
                 Ok(settings) => settings,
                 Err(err) => return error(StatusCode::BAD_REQUEST, "bad_settings", &format!("Nieprawidłowa konfiguracja: {err}")),
             };
+            let before = serde_json::to_value(crate::storage::economy::get_settings(&guild_id)).unwrap_or(json!({}));
             if let Err(err) = crate::storage::economy::save_settings(&guild_id, &settings) {
                 return error(StatusCode::BAD_REQUEST, "bad_settings", &err.to_string());
             }
-            crate::storage::economy::audit(&guild_id, &ctx.member_id(), "settings_update", "economy_settings", "Zmiana konfiguracji ekonomii przez dashboard", "", chrono::Utc::now().timestamp());
+            let after = serde_json::to_value(&settings).unwrap_or(json!({}));
+            record_config_version(&guild_id, &ctx.member_id(), "economy", &before, &after, &reason);
+            crate::storage::economy::audit(&guild_id, &ctx.member_id(), "settings_update", "economy_settings", "Zmiana konfiguracji ekonomii przez dashboard", &reason, chrono::Utc::now().timestamp());
             ok(json!({"ok": true, "settings": settings}))
         }
         _ => method_not_allowed(Some("GET, PATCH")),
@@ -1941,8 +2524,11 @@ async fn progression_api(
             let mut rules = rules;
             rules.max_bonus = rules.max_bonus.clamp(0.0, 10.0);
             rules.max_duration_seconds = rules.max_duration_seconds.clamp(60, 31_536_000);
+            let before = serde_json::to_value(crate::storage::progression::effect_settings(&guild_id)).unwrap_or(json!({}));
             match crate::storage::progression::save_effect_settings(&guild_id, &rules) {
                 Ok(()) => {
+                    let after = serde_json::to_value(&rules).unwrap_or(json!({}));
+                    record_config_version(&guild_id, &actor, "effects", &before, &after, "Zmiana zasad łączenia efektów");
                     crate::storage::economy::audit(&guild_id, &actor, "effect_settings", "effects", "Zmiana zasad łączenia efektów", &rules.merge_mode, now);
                     ok(json!({"ok": true, "settings": rules}))
                 }
@@ -1982,8 +2568,11 @@ async fn progression_api(
             settings.anti_sniping_extend_seconds = settings.anti_sniping_extend_seconds.clamp(0, 86_400);
             settings.max_extension_seconds = settings.max_extension_seconds.clamp(0, 604_800);
             settings.history_retention_days = settings.history_retention_days.clamp(0, 3650);
+            let before = serde_json::to_value(crate::storage::progression::auction_settings(&guild_id)).unwrap_or(json!({}));
             match crate::storage::progression::save_auction_settings(&guild_id, &settings) {
                 Ok(()) => {
+                    let after = serde_json::to_value(&settings).unwrap_or(json!({}));
+                    record_config_version(&guild_id, &actor, "auctions", &before, &after, "Zmiana konfiguracji aukcji");
                     crate::storage::economy::audit(&guild_id, &actor, "auction_settings", "auctions", "Zmiana konfiguracji aukcji", "", now);
                     ok(json!({"ok": true, "settings": settings}))
                 }
@@ -2013,8 +2602,11 @@ async fn progression_api(
             settings.claim_window_hours = settings.claim_window_hours.clamp(1, 720);
             settings.free_rerolls_per_day = settings.free_rerolls_per_day.clamp(0, 20);
             if !["individual", "same_all", "role_group", "manual"].contains(&settings.mode.as_str()) { return bad("Nieprawidłowy tryb przypisywania zadań.".into()); }
+            let before = serde_json::to_value(crate::storage::progression::quest_settings(&guild_id)).unwrap_or(json!({}));
             match crate::storage::progression::save_quest_settings(&guild_id, &settings) {
                 Ok(()) => {
+                    let after = serde_json::to_value(&settings).unwrap_or(json!({}));
+                    record_config_version(&guild_id, &actor, "quests", &before, &after, "Zmiana konfiguracji zadań");
                     crate::storage::economy::audit(&guild_id, &actor, "quest_settings", "quests", "Zmiana konfiguracji zadań", "", now);
                     ok(json!({"ok": true, "settings": settings}))
                 }
@@ -2255,9 +2847,12 @@ async fn collection_api(
             settings.claim_limit_hours = settings.claim_limit_hours.clamp(1, 720);
             settings.claim_priority_seconds = settings.claim_priority_seconds.clamp(0, 300);
             settings.wishlist_limit = settings.wishlist_limit.clamp(0, 100);
+            let before = serde_json::to_value(crate::storage::collection::get_settings(&guild_id)).unwrap_or(json!({}));
             if let Err(err) = crate::storage::collection::save_settings(&guild_id, &settings) {
                 return error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", &err);
             }
+            let after = serde_json::to_value(&settings).unwrap_or(json!({}));
+            record_config_version(&guild_id, &ctx.member_id(), "collection", &before, &after, "Zmiana konfiguracji Anime Collection");
             crate::storage::collection::audit_record_db(
                 &guild_id,
                 &ctx.member_id(),
@@ -2364,7 +2959,15 @@ fn analytics(ctx: &GuildContext, query: &HashMap<String, String>) -> Response {
     }
     let month = query.get("month").and_then(|value| value.parse::<i32>().ok());
     let year = query.get("year").and_then(|value| value.parse::<i32>().ok());
-    let period = web_analytics::period_key(query.get("period").map(String::as_str), month, year);
+    let raw_period = query.get("period").map(String::as_str);
+    let custom_period = if raw_period == Some("custom") {
+        let from = query.get("from").map(String::as_str).unwrap_or("");
+        let to = query.get("to").map(String::as_str).unwrap_or("");
+        if !from.is_empty() && !to.is_empty() { Some(format!("custom:{from}:{to}")) } else { None }
+    } else {
+        None
+    };
+    let period = web_analytics::period_key(custom_period.as_deref().or(raw_period), month, year);
     let snapshot = web_analytics::snapshot(
         &ctx.guild_id(),
         &period,
@@ -2585,6 +3188,171 @@ fn search(ctx: &GuildContext, query: &HashMap<String, String>) -> Response {
             }
         });
     }
+    let can_economy = ctx.has(security::COMMANDS_MANAGE) || ctx.has(security::SYSTEM_VIEW);
+    let can_moderation = ctx.has(security::MODERATION_VIEW);
+    let mut channels = Vec::new();
+    let mut roles = Vec::new();
+    if raw.chars().count() >= 1 && (can_dashboard || can_users) {
+        for channel in guild.viewable_channels.iter().take(400) {
+            if channels.len() >= 8 { break; }
+            let name = channel.base.name.to_lowercase();
+            if name.contains(&term) || channel.id.get().to_string().contains(&raw) {
+                channels.push(json!({
+                    "id": channel.id.get().to_string(),
+                    "name": channel.base.name.to_string(),
+                    "kind": format!("{:?}", channel.base.kind),
+                    "categoryId": channel.parent_id.map(|id| id.get().to_string()),
+                }));
+            }
+        }
+        for role in guild.roles.iter().take(400) {
+            if roles.len() >= 8 { break; }
+            if role.id.get() == guild.id.get() { continue; }
+            let name = role.name.to_lowercase();
+            if name.contains(&term) || role.id.get().to_string().contains(&raw) {
+                roles.push(json!({
+                    "id": role.id.get().to_string(),
+                    "name": role.name.to_string(),
+                    "color": format!("#{:06X}", role.colour.0 & 0xFFFFFF),
+                    "position": role.position,
+                }));
+            }
+        }
+    }
+    let mut commands = Vec::new();
+    if raw.chars().count() >= 2 && can_dashboard {
+        let is_admin = guild.member_permissions(&ctx.member).contains(serenity::all::Permissions::ADMINISTRATOR) || ctx.member.user.id == guild.owner_id;
+        for meta in crate::commands::registry::COMMANDS.iter() {
+            if commands.len() >= 8 { break; }
+            if meta.admin && !is_admin { continue; }
+            if meta.name.to_lowercase().contains(&term) || meta.description.to_lowercase().contains(&term) {
+                commands.push(json!({
+                    "id": meta.name,
+                    "name": format!("/{}", meta.name),
+                    "description": meta.description,
+                    "category": meta.category.label(),
+                    "module": meta.module,
+                    "admin": meta.admin,
+                }));
+            }
+        }
+    }
+    let mut anime = Vec::new();
+    if raw.chars().count() >= 2 && can_dashboard {
+        for ch in crate::storage::collection::search_characters(&raw, 6) {
+            anime.push(json!({
+                "id": ch.character_id,
+                "name": ch.name,
+                "series": ch.series,
+                "rarity": ch.rarity,
+                "image": ch.image,
+            }));
+        }
+    }
+    let mut items = Vec::new();
+    let mut auctions = Vec::new();
+    let mut quests = Vec::new();
+    let mut transactions = Vec::new();
+    if raw.chars().count() >= 2 && can_economy {
+        for def in crate::storage::progression::definitions(&guild_id, &raw).into_iter().take(6) {
+            items.push(json!({
+                "id": def.id,
+                "name": def.name,
+                "rarity": def.rarity,
+                "type": def.item_type,
+                "emoji": def.emoji,
+                "price": def.base_price,
+            }));
+        }
+        let filter = json!({ "tab": "all", "search": raw, "sort": "newest" });
+        for auction in crate::storage::progression::auctions_query(&guild_id, &filter, None).into_iter().take(6) {
+            auctions.push(json!({
+                "id": auction.id,
+                "name": auction.item_name,
+                "rarity": auction.rarity,
+                "price": auction.current_price,
+                "status": auction.status,
+                "sellerId": auction.seller_id,
+                "endsAt": auction.ends_at,
+            }));
+        }
+        for quest in crate::storage::progression::quest_definitions(&guild_id).into_iter().take(80) {
+            if quests.len() >= 6 { break; }
+            let name = quest.get("name").and_then(Value::as_str).unwrap_or("");
+            let id = quest.get("id").and_then(Value::as_str).unwrap_or("");
+            if name.to_lowercase().contains(&term) || id.to_lowercase().contains(&term) {
+                quests.push(json!({
+                    "id": id,
+                    "name": name,
+                    "difficulty": quest.get("difficulty").cloned().unwrap_or(json!("easy")),
+                    "icon": quest.get("icon").cloned().unwrap_or(json!("📜")),
+                    "active": quest.get("active").cloned().unwrap_or(json!(true)),
+                }));
+            }
+        }
+        if let Some(conn) = crate::storage::collection::shared_connection() {
+            let guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+            let like = format!("%{}%", raw);
+            if let Ok(mut stmt) = guard.prepare("SELECT id,user_id,amount,kind,reason,created_at FROM economy_transactions WHERE guild_id=?1 AND (reason LIKE ?2 OR kind LIKE ?2 OR id LIKE ?2 OR idempotency_key LIKE ?2) ORDER BY created_at DESC LIMIT 6") {
+                if let Ok(rows) = stmt.query_map(rusqlite::params![guild_id, like], |row| Ok(json!({
+                    "id": row.get::<_, String>(0)?,
+                    "userId": row.get::<_, String>(1)?,
+                    "amount": row.get::<_, i64>(2)?,
+                    "kind": row.get::<_, String>(3)?,
+                    "reason": row.get::<_, String>(4)?,
+                    "createdAt": row.get::<_, i64>(5)?,
+                }))) {
+                    transactions.extend(rows.flatten());
+                }
+            }
+        }
+    }
+    let mut moderation_cases = Vec::new();
+    if raw.chars().count() >= 2 && can_moderation {
+        let mut found = Vec::new();
+        state().warnings.read(|map| {
+            for (user_id, entries) in map.iter().take(500) {
+                for (index, item) in entries.iter().enumerate().take(50) {
+                    if found.len() >= 8 { break; }
+                    if user_id.contains(&raw) || matches_term(&item.reason, &term) || matches_term(&item.moderator, &term) {
+                        found.push(json!({
+                            "id": format!("{user_id}:{index}"),
+                            "userId": user_id,
+                            "moderator": item.moderator,
+                            "reason": item.reason,
+                            "at": item.at,
+                        }));
+                    }
+                }
+            }
+        });
+        moderation_cases = found;
+    }
+    let mut automations = Vec::new();
+    if raw.chars().count() >= 2 && (can_questions || can_dashboard) {
+        for cmd in state().custom_commands.read(|data| data.commands.clone()) {
+            if automations.len() >= 6 { break; }
+            if !cmd.guild_id.is_empty() && cmd.guild_id != guild_id { continue; }
+            if matches_term(&cmd.name, &term) || matches_term(&cmd.description, &term) {
+                automations.push(json!({ "id": cmd.id, "name": format!("/{}", cmd.name), "kind": "custom_command", "description": cmd.description, "enabled": cmd.enabled }));
+            }
+        }
+        for workflow in state().workflows.read(|data| data.workflows.clone()) {
+            if automations.len() >= 10 { break; }
+            let workflow_guild = workflow.get("guildId").and_then(Value::as_str).unwrap_or("");
+            if !workflow_guild.is_empty() && workflow_guild != guild_id { continue; }
+            let name = workflow.get("name").and_then(Value::as_str).unwrap_or("");
+            if matches_term(name, &term) {
+                automations.push(json!({
+                    "id": workflow.get("id").and_then(Value::as_str).unwrap_or(""),
+                    "name": name,
+                    "kind": "workflow",
+                    "description": workflow.get("trigger").and_then(Value::as_str).unwrap_or(""),
+                    "enabled": workflow.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                }));
+            }
+        }
+    }
     ok(json!({
         "query": raw,
         "memberCacheComplete": guild.members.len() >= guild.member_count.get() as usize,
@@ -2596,6 +3364,16 @@ fn search(ctx: &GuildContext, query: &HashMap<String, String>) -> Response {
         "polls": polls,
         "suggestions": suggestions,
         "questions": questions,
+        "channels": channels,
+        "roles": roles,
+        "commands": commands,
+        "anime": anime,
+        "items": items,
+        "auctions": auctions,
+        "quests": quests,
+        "transactions": transactions,
+        "moderation": moderation_cases,
+        "automations": automations,
     }))
 }
 
@@ -9642,7 +10420,7 @@ async fn questions_resource(
 
 // ------------------------------------------------------------------ config
 
-fn flatten_config(value: &Value, prefix: &str, out: &mut Map<String, Value>) {
+pub(crate) fn flatten_config(value: &Value, prefix: &str, out: &mut Map<String, Value>) {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
@@ -9666,7 +10444,7 @@ fn flatten_config(value: &Value, prefix: &str, out: &mut Map<String, Value>) {
     }
 }
 
-fn editable_config_key(key: &str) -> bool {
+pub(crate) fn editable_config_key(key: &str) -> bool {
     if key.trim().is_empty() {
         return false;
     }
@@ -9677,7 +10455,7 @@ fn editable_config_key(key: &str) -> bool {
     !key.starts_with("web.oauth") && !key.starts_with("web.auth")
 }
 
-fn config_settings_value() -> Value {
+pub(crate) fn config_settings_value() -> Value {
     let snapshot = state().config.snapshot();
     let mut flattened = Map::new();
     flatten_config(&snapshot, "", &mut flattened);
@@ -9716,9 +10494,141 @@ async fn config_resource(
     ctx: &GuildContext,
     rest: &[&str],
     method: &Method,
+    query: &HashMap<String, String>,
     body: &Bytes,
 ) -> Response {
     let guild_id = ctx.guild_id();
+    match rest.first().copied().unwrap_or("") {
+        "schema" => {
+            if !ctx.has(security::CONFIG_VIEW) { return forbidden(); }
+            if *method != Method::GET { return method_not_allowed(Some("GET")); }
+            let mut items = config_schema_entries(&guild_id);
+            let module = q(query, "module", "").to_lowercase();
+            if !module.is_empty() {
+                items.retain(|item| item.get("module").and_then(Value::as_str).map(|m| m.to_lowercase()) == Some(module.clone()));
+            }
+            return ok(json!({ "items": items, "revision": config_revision(&guild_id) }));
+        }
+        "search" => {
+            if !ctx.has(security::CONFIG_VIEW) { return forbidden(); }
+            if *method != Method::GET { return method_not_allowed(Some("GET")); }
+            let term = q(query, "q", "").trim().to_lowercase();
+            let module = q(query, "module", "").trim().to_lowercase();
+            let changed_only = q_bool(query, "changed");
+            let mut items = config_schema_entries(&guild_id);
+            items.retain(|item| {
+                if changed_only && !item.get("changed").and_then(Value::as_bool).unwrap_or(false) { return false; }
+                let entry_module = item.get("module").and_then(Value::as_str).unwrap_or("").to_lowercase();
+                if !module.is_empty() && entry_module != module { return false; }
+                if term.is_empty() { return true; }
+                let key = item.get("key").and_then(Value::as_str).unwrap_or("").to_lowercase();
+                let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_lowercase();
+                let description = item.get("description").and_then(Value::as_str).unwrap_or("").to_lowercase();
+                let id = item.get("id").and_then(Value::as_str).unwrap_or("").to_lowercase();
+                key.contains(&term) || label.contains(&term) || description.contains(&term) || id.contains(&term) || entry_module.contains(&term)
+            });
+            return ok(json!({ "items": items, "total": items.len() }));
+        }
+        "history" => {
+            if !ctx.has(security::CONFIG_VIEW) { return forbidden(); }
+            if *method != Method::GET { return method_not_allowed(Some("GET")); }
+            let module = q(query, "module", "").trim().to_lowercase();
+            let limit = clamp_i64(q_int(query, "limit", 50), 1, 200) as usize;
+            let offset = q_int(query, "offset", 0).max(0) as usize;
+            let (items, total) = versioning::history(&guild_id, (!module.is_empty()).then_some(module.as_str()), limit, offset);
+            return ok(json!({ "items": items, "total": total, "limit": limit, "offset": offset }));
+        }
+        "version" => {
+            if !ctx.has(security::CONFIG_VIEW) { return forbidden(); }
+            if *method != Method::GET { return method_not_allowed(Some("GET")); }
+            let Some(raw) = rest.get(1) else { return error(StatusCode::BAD_REQUEST, "bad_request", "Brak numeru wersji."); };
+            let Ok(number) = raw.parse::<i64>() else { return error(StatusCode::BAD_REQUEST, "bad_request", "Nieprawidłowy numer wersji."); };
+            return match versioning::version(&guild_id, number) {
+                Some(item) => ok(item),
+                None => error(StatusCode::NOT_FOUND, "version_not_found", "Nie znaleziono wersji konfiguracji."),
+            };
+        }
+        "compare" => {
+            if !ctx.has(security::CONFIG_VIEW) { return forbidden(); }
+            if *method != Method::GET { return method_not_allowed(Some("GET")); }
+            let a = q_int(query, "a", 0);
+            let b = q_int(query, "b", 0);
+            let Some(left) = versioning::version(&guild_id, a) else { return error(StatusCode::NOT_FOUND, "version_not_found", "Nie znaleziono pierwszej wersji."); };
+            let Some(right) = versioning::version(&guild_id, b) else { return error(StatusCode::NOT_FOUND, "version_not_found", "Nie znaleziono drugiej wersji."); };
+            let changes = versioning::diff(left.get("snapshot").unwrap_or(&Value::Null), right.get("snapshot").unwrap_or(&Value::Null));
+            return ok(json!({ "a": left, "b": right, "changes": changes }));
+        }
+        "export" => {
+            if !ctx.has(security::CONFIG_VIEW) { return forbidden(); }
+            if *method != Method::GET { return method_not_allowed(Some("GET")); }
+            let exported = json!({
+                "format": "pookie-config-export",
+                "version": 1,
+                "guildId": guild_id,
+                "exportedAt": now(),
+                "settings": config_settings_value(),
+                "modules": {
+                    "economy": crate::storage::economy::get_settings(&guild_id),
+                    "collection": crate::storage::collection::get_settings(&guild_id),
+                    "auction": crate::storage::progression::auction_settings(&guild_id),
+                    "quests": crate::storage::progression::quest_settings(&guild_id),
+                    "effects": crate::storage::progression::effect_settings(&guild_id),
+                },
+            });
+            return ok(exported);
+        }
+        "import" => {
+            if !ctx.has(security::CONFIG_MANAGE) { return forbidden(); }
+            if *method != Method::POST { return method_not_allowed(Some("POST")); }
+            let payload = match parse_body_object(body) { Ok(value) => value, Err(resp) => return resp };
+            let settings_payload = payload.get("settings").and_then(Value::as_object).cloned().unwrap_or_default();
+            let allowed: std::collections::HashSet<String> = config_settings_value().as_object().map(|map| map.keys().cloned().collect()).unwrap_or_default();
+            let current = config_settings_value();
+            let mut candidate = current.as_object().cloned().unwrap_or_default();
+            for (key, value) in settings_payload {
+                if !allowed.contains(&key) || !editable_config_key(&key) {
+                    return field_error(StatusCode::BAD_REQUEST, "invalid_setting", &format!("Nie można zaimportować ustawienia: {key}"), &key, "To ustawienie nie jest edytowalne z panelu lub nie istnieje.");
+                }
+                candidate.insert(key, value);
+            }
+            let candidate = Value::Object(candidate);
+            let changes = versioning::diff(&current, &candidate);
+            if payload.get("dryRun").and_then(Value::as_bool).unwrap_or(false) || q_bool(query, "dryRun") {
+                return ok(json!({ "ok": true, "dryRun": true, "changes": changes }));
+            }
+            if changes.is_empty() { return error(StatusCode::BAD_REQUEST, "nothing_to_change", "Import nie zawiera zmian."); }
+            for change in &changes {
+                if let Some(key) = change.get("key").and_then(Value::as_str)
+                    && let Some(value) = candidate.get(key)
+                {
+                    state().config.set(key, value.clone());
+                }
+            }
+            let _ = tokio::task::spawn_blocking(|| { state().config.save(); state().reload_settings(); }).await;
+            let after = config_settings_value();
+            let reason = str_of(&payload, "reason", "Import konfiguracji");
+            record_config_version(&guild_id, &ctx.member_id(), "config", &current, &after, &reason);
+            let revision = bump_config_revision(&guild_id);
+            return ok(json!({ "ok": true, "changed": changes, "revision": revision }));
+        }
+        "restore" => {
+            if !ctx.has(security::CONFIG_MANAGE) { return forbidden(); }
+            if *method != Method::POST { return method_not_allowed(Some("POST")); }
+            let payload = match parse_body_object(body) { Ok(value) => value, Err(resp) => return resp };
+            let version_number = i64_of(&payload, "version", 0);
+            let reason = str_of(&payload, "reason", "Przywrócenie konfiguracji");
+            let Some(version) = versioning::version(&guild_id, version_number) else { return error(StatusCode::NOT_FOUND, "version_not_found", "Nie znaleziono wersji konfiguracji."); };
+            let module = str_of(&version, "module", "");
+            let snapshot = version.get("snapshot").cloned().unwrap_or(Value::Null);
+            let keys: Vec<String> = payload.get("keys").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            let result = restore_config_version(ctx, &module, &snapshot, &keys, &reason);
+            return match result {
+                Ok(diff) => ok(json!({ "ok": true, "module": module, "changes": diff, "revision": bump_config_revision(&guild_id) })),
+                Err(err) => error(StatusCode::BAD_REQUEST, "restore_failed", &err),
+            };
+        }
+        _ => {}
+    }
     if rest.first() == Some(&"validate") {
         if !ctx.has(security::CONFIG_VIEW) {
             return forbidden();
@@ -9812,6 +10722,7 @@ async fn config_resource(
             pending.push((key.clone(), value.clone()));
         }
     }
+    let before_snapshot = config_settings_value();
     let mut changed = Map::new();
     for (key, value) in pending {
         state().config.set(&key, value.clone());
@@ -9882,6 +10793,9 @@ async fn config_resource(
     })
     .await;
     let changed_value = Value::Object(changed);
+    let after_snapshot = config_settings_value();
+    let reason = str_of(&payload, "reason", "");
+    record_config_version(&guild_id, &ctx.member_id(), "config", &before_snapshot, &after_snapshot, &reason);
     stores::audit_record(
         &guild_id,
         &ctx.member_id(),
@@ -9891,7 +10805,7 @@ async fn config_resource(
         None,
         Some(&json_to_string(&changed_value)),
         Some("success"),
-        None,
+        (!reason.trim().is_empty()).then_some(reason.as_str()),
     );
     let next_revision = bump_config_revision(&guild_id);
     ok(json!({

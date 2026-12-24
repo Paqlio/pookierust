@@ -1995,3 +1995,128 @@ fn progression_auto_bid_any_quest_effects_expiry_and_race() {
     }
     let _ = big.footer().into_container();
 }
+
+#[test]
+fn dashboard_preferences_versioning_and_analytics_ranges() {
+    use serde_json::json;
+    let _ = crate::state::init_state(temp_dir("dashboard3_test"));
+    let guild = "911122233344455566";
+    let user = "911122233344455567";
+
+    // Appearance preferences: nowe pola, walidacja i optimistic locking
+    let (prefs, _themes, conflict) = crate::web::stores::appearance_patch(
+        user,
+        &json!({
+            "themeMode": "dark",
+            "fontFamily": "Inter",
+            "density": "compact",
+            "borderStyle": "dashed",
+            "dashboardLayout": "wide",
+            "dashboardWidgets": [
+                {"id": "members", "size": "small"},
+                {"id": "auctions", "size": "invalid-size"},
+                {"id": "x".repeat(100), "size": "small"},
+                "cpu",
+                {"id": 123}
+            ],
+            "sidebarFavorites": ["overview", "members", "members", "", "x".repeat(200)],
+            "sidebarSections": {"workspace": false, "auctions": true, "skip": "not-bool"},
+            "sidebarCompact": true,
+            "tablePreferences": {"members": {"hidden": ["xp"], "compact": true}},
+            "notificationPreferences": {"system": false, "auctions": true},
+        }),
+        None,
+    );
+    assert!(!conflict);
+    assert_eq!(prefs["themeMode"], "dark");
+    assert_eq!(prefs["fontFamily"], "Inter");
+    assert_eq!(prefs["density"], "compact");
+    assert_eq!(prefs["borderStyle"], "dashed");
+    assert_eq!(prefs["dashboardLayout"], "wide");
+    let widgets = prefs["dashboardWidgets"].as_array().expect("widgets");
+    assert_eq!(
+        widgets.len(),
+        3,
+        "nieprawidłowe widgety powinny zostać odrzucone"
+    );
+    assert_eq!(
+        widgets[1]["size"], "medium",
+        "nieznany rozmiar widgetu jest normalizowany"
+    );
+    assert_eq!(
+        prefs["sidebarFavorites"],
+        json!(["overview", "members", "members"])
+    );
+    assert_eq!(prefs["sidebarSections"]["workspace"], false);
+    assert!(prefs["sidebarSections"].get("skip").is_none());
+    assert_eq!(prefs["notificationPreferences"]["system"], false);
+    let revision = prefs["revision"].as_i64().unwrap();
+    assert!(revision > 0);
+    // konflikt: stara rewizja nie nadpisuje nowszej wersji
+    let (kept, _, conflict) = crate::web::stores::appearance_patch(
+        user,
+        &json!({"themeMode": "light"}),
+        Some(revision - 1),
+    );
+    assert!(conflict);
+    assert_eq!(kept["themeMode"], "dark");
+    // poprawna rewizja zapisuje zmianę
+    let (updated, _, conflict) =
+        crate::web::stores::appearance_patch(user, &json!({"themeMode": "light"}), Some(revision));
+    assert!(!conflict);
+    assert_eq!(updated["themeMode"], "light");
+    let (_reset, _, _) = crate::web::stores::appearance_reset(user);
+    assert_eq!(_reset["dashboardWidgets"], json!([]));
+
+    // Versioning konfiguracji: diff, historia, wersje i idempotencja
+    let before = json!({"a": 1, "nested": {"x": "old"}, "same": true});
+    let after = json!({"a": 2, "nested": {"x": "new"}, "same": true, "added": [1, 2]});
+    let diff = crate::web::versioning::diff(&before, &after);
+    assert_eq!(
+        diff.len(),
+        3,
+        "diff powinien zawierać tylko zmienione/nowe klucze"
+    );
+    assert!(
+        diff.iter()
+            .any(|entry| entry["key"] == "a" && entry["before"] == 1 && entry["after"] == 2)
+    );
+    assert!(diff.iter().any(|entry| entry["key"] == "nested.x"));
+    let v1 = crate::web::versioning::record(guild, user, "config", &before, &after, "Test v1");
+    assert!(v1 > 0);
+    let v_same = crate::web::versioning::record(guild, user, "config", &after, &after, "Bez zmian");
+    assert_eq!(v_same, 0, "brak zmian nie tworzy nowej wersji");
+    let after2 = json!({"a": 3, "nested": {"x": "new"}, "same": true, "added": [1, 2]});
+    let v2 = crate::web::versioning::record(guild, user, "economy", &after, &after2, "Test v2");
+    assert_eq!(v2, v1 + 1);
+    let (items, total) = crate::web::versioning::history(guild, None, 20, 0);
+    assert_eq!(total, 2);
+    assert_eq!(items[0]["version"], v2);
+    assert_eq!(items[0]["module"], "economy");
+    assert_eq!(items[1]["reason"], "Test v1");
+    let (config_only, total_config) = crate::web::versioning::history(guild, Some("config"), 20, 0);
+    assert_eq!(total_config, 1);
+    assert_eq!(config_only[0]["version"], v1);
+    let loaded = crate::web::versioning::version(guild, v1).expect("wersja v1");
+    assert_eq!(loaded["snapshot"]["a"], 2);
+    assert_eq!(loaded["snapshot"]["nested"]["x"], "new");
+    assert!(crate::web::versioning::version(guild, 9999).is_none());
+
+    // Analytics: nowe zakresy i custom range
+    assert_eq!(
+        crate::web::analytics::period_key(Some("last_7_days"), None, None),
+        "last_7_days"
+    );
+    assert_eq!(
+        crate::web::analytics::period_key(Some("last_30_days"), None, None),
+        "last_30_days"
+    );
+    assert_eq!(
+        crate::web::analytics::period_key(Some("last_90_days"), None, None),
+        "last_90_days"
+    );
+    assert!(crate::web::analytics::period_key(Some("yesterday"), None, None).starts_with("day:"));
+    let custom =
+        crate::web::analytics::period_key(Some("custom:2026-01-01:2026-01-31"), None, None);
+    assert_eq!(custom, "custom:2026-01-01:2026-01-31");
+}

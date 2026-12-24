@@ -149,6 +149,52 @@ Wszystkie rekordy serwera maja `guild_id`; `auction_settlements` i `quest_reward
 4. Nowy typ nagrody: dodaj obsluge w `grant_reward_list` (monety, XP, przedmioty, boostery, losowania, tytuly/odznaki) i zestawy w `reward_bundles`.
 5. Nowy typ aukcji: `source_type` w `auctions` + obsluga w `deliver_auction_asset`; ceny i limity zawsze waliduj po stronie backendu.
 
+## Dashboard 3.0 — Unified Control Center
+
+Frontend znajduje sie w `frontend/` (React 18, TypeScript, Vite, Tailwind CSS, daisyUI, Lucide Icons, React Router). Repozytorium nie zawieralo wczesniej zrodel frontendu — tylko zbudowane pliki w `resources/web`; dlatego zrodla zostaly odtworzone jako `frontend/`, a poprzedni panel zostal zachowany jako `/legacy.html`. Build trafia do `resources/web/index.html` i `resources/web/assets-v3/` (`npm run build`). Nie dodano bibliotek UI poza daisyUI/Tailwind i Lucide.
+
+### Uruchamianie frontendu
+
+```bash
+cd frontend
+npm install
+npm run typecheck
+npm run lint
+npm run test
+npm run build
+```
+
+### Nowe funkcje dashboardu
+
+- Wspolny Application Shell: sidebar (kategorie, zwijanie, tryb kompaktowy, wyszukiwanie podstron, ulubione z wlasna kolejnoscia, ostatnio odwiedzane, liczniki, mobilny drawer), topbar, breadcrumbs, status polaczenia SSE/bota, globalna wyszukiwarka Ctrl+K, centrum powiadomien, menu uzytkownika.
+- Personalized Dashboard (`/`): widgety z prawdziwych danych (`/api/v1/guilds/{id}/dashboard/widgets`), dodawanie/usuwanie/zmiana rozmiaru/kolejnosci (drag & drop lub strzalki), zapis ukladu na koncie, przywracanie domyslnego ukladu.
+- Personalization Studio (`/appearance`): 16 tokenow kolorow (primary/secondary/accent/neutral/base100/base200/base300/baseContent/info/success/warning/error + content), tryb jasny/ciemny/systemowy, font, skala tekstu, gestosc, zaokraglenia, obramowania, animacje, cienie, szerokosc sidebara, presety, wlasne motywy, import/eksport, podglad na zywo, ostrzezenia kontrastu WCAG. Preferencje zapisywane przez `/api/v1/me/preferences` z optimistic locking (rewizje).
+- Globalny Search / Command Palette: Ctrl+K, debounce, anulowanie zapytan, ostatnie wyszukiwania, szybkie akcje, grupowanie wynikow, rozwijanie grup, wyszukiwanie po ID, filtrowanie uprawnien po stronie backendu. Backend `/search` zostal rozszerzony o kanaly, role, komendy, postacie anime, przedmioty, aukcje, zadania, transakcje, moderacje i automatyzacje.
+- Universal DataTable: backendowa paginacja, sortowanie, zaznaczanie, akcje zbiorcze, eksport CSV/JSON, ukrywanie i zmiana kolejnosci kolumn, tryb kompaktowy, zapisane widoki per uzytkownik.
+- Detail Drawers + Universal User Inspector (`?user=ID`): wspolny profil uzytkownika z zakladkami Overview/Activity/Leveling/Economy/Transactions/Inventory/Anime/Auctions/Quests/Achievements/Moderation/Roles/Permissions/History, deep linking i back.
+- Ujednolicone strony modulow: Overview, Activity Timeline, Analytics (Date Range Picker + porownanie okresow), Notifications, Members, Leveling, Anime Collection, Economy (Overview/Transactions/Shop/Marketplace), Auction House, Inventory, Item Editor, Active Effects, Daily Quests, Quest Library, Quest Builder (z symulatorem), Quest Schedule, Reward Editor, Progression Users, Moderation, AutoMod, Audit Logs, Automations, Custom Commands, Modules, Configuration, Diagnostics, Developer Console, Permissions.
+- Configuration Center (`/config`): rejestr schematow (`/config/schema`, `/config/search`) dla config.toml, Economy Core, Anime Collection, Auction House, Quest Engine i Active Effects; typowane formularze (boolean/number/duration/percentage/enum/color/Discord channel/role/user/list/object), pickery Discord, zmiany tylko zmienionych wartosci, podglad diff, sticky save bar, ochrona przed utrata zmian, konflikty rewizji (409), historia wersji w SQLite (`config_versions`), porownywanie, przywracanie jako nowa wersja, eksport/import z walidacja (dry-run). Przywracanie konfiguracji nie dotyka sald, ekwipunkow ani danych transakcyjnych.
+- Diagnostics (`/diagnostics`): realne metryki procesu/hosta, historia probek CPU/RAM w sesji, progi ostrzezen, kolejki renderowania, runtime, health komponentow, zadania systemowe; brak danych oznaczany jako „niedostepne”.
+- Developer Console (`/developer`): bufor logow in-memory (`tracing` RingBufferLayer, 1200 wpisow), filtrowanie poziomu/modulu/tekstu, grupowanie powtorzonych bledow z licznikiem i pierwszym/ostatnim wystapieniem, stack trace, bledy modulow z mozliwoscia oznaczenia jako rozwiazane, eksport raportu bez sekretow.
+- Real-time: pojedyncze wspolne polaczenie SSE (`/api/v1/events`) z automatycznym reconnectem i exponential backoff, statusem polaczenia, odswiezaniem statusu/powiadomien oraz inwalidacja zapytan po mutacjach; dodatkowo zdarzenie `config.updated`.
+- Analytics: nowe zakresy backendu (`yesterday`, `last_7_days`, `last_30_days`, `last_90_days`, `custom:YYYY-MM-DD:YYYY-MM-DD`), porownanie z poprzednim okresem, eksport JSON/CSV, wykresy SVG w kolorach motywu.
+
+### Nowe / rozszerzone API
+
+- `GET /api/v1/guilds/{id}/dashboard/widgets` — realne dane widgetow.
+- `GET /api/v1/guilds/{id}/activity?...` — wspolna os czasu (audyt, ekonomia, ekwipunek, aukcje, zadania, moderacja) z filtrami i paginacja limitem.
+- `GET /api/v1/guilds/{id}/config/schema`, `/config/search`, `/config/history`, `/config/version/{v}`, `/config/compare?a=&b=`, `/config/export`; `POST /config/import` (dry-run i zapis), `POST /config/restore`.
+- `GET /api/v1/system/logs`, `GET /api/v1/system/logs/groups` — logi aplikacji i grupowanie bledow.
+- `GET /api/v1/guilds/{id}/analytics?period=...` — nowe zakresy i `from`/`to` dla `period=custom`.
+- `GET /api/v1/guilds/{id}/search?q=` — rozszerzone grupy wynikow.
+- `PATCH /api/v1/me/preferences` — nowe pola personalizacji (`dashboardWidgets`, `sidebarFavorites`, `sidebarRecent`, `sidebarOrder`, `sidebarSections`, `sidebarCompact`, `tablePreferences`, `notificationPreferences`, `borderStyle`, `dashboardLayout`) z walidacja i limitami.
+
+### Migracje
+
+- Tabela SQLite `config_versions` (tworzona automatycznie w `data/anime-collection.db`) przechowuje wersje konfiguracji z aktorem, modułem, snapshotem, lista zmian, powodem i czasem.
+- Preferencje wygladu pozostaja w istniejacym magazynie `web-appearance.json`; `merge_user_theme` uzupelnia nowe pola domyslne bez utraty dotychczasowych ustawien.
+- Bufor logow jest ulotny (in-memory), nie zmienia plikow logow ani konfiguracji.
+
 ## Wydajnosc, stabilnosc i diagnostyka
 
 - Konfiguracja jest wczytywana raz do silnie typowanego `Settings` i udostepniana atomowo przez `ArcSwap` (bez blokad i klonowania przy odczycie); `cargo` waliduje ustawienia przy starcie, a `POOKIE_LOG`/`[logging].level` steruja poziomem logow `tracing`.
