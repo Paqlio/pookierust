@@ -693,7 +693,7 @@ fn collection_limits_claims_pity_and_trades() {
     let other = if owner_a == a { b } else { a };
     let second_owner = b;
     let _ = second_owner;
-    let claim = c::claim_character(guild, other, "test-roll-2", &settings, now + 101);
+    let claim = c::claim_character(guild, other, "test-roll-2", &settings, now + 120);
     assert!(matches!(claim, c::ClaimOutcome::Claimed { .. }));
     let trade = c::trade_create(guild, &owner_a, other, 0, 0, now + 200).expect("trade");
     assert!(c::trade_add_items(&trade.id, &owner_a, "offer", &[900000001]).is_ok());
