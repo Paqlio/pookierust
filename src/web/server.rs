@@ -1016,6 +1016,7 @@ async fn dispatch(
             "dashboard" => dashboard(&ctx),
             "commands" => commands_resource(&ctx, &method, &query),
             "collection" => collection_api(&ctx, rest, &method, &body).await,
+            "economy" => economy_api(&ctx, &method, &body).await,
             "analytics" => analytics(&ctx, &query),
             "member-events" => {
                 if rest.first() == Some(&"export") {
@@ -1775,6 +1776,33 @@ fn dashboard(ctx: &GuildContext) -> Response {
         "activeGiveaways": active_giveaways,
         "modules": modules,
     }))
+}
+
+async fn economy_api(ctx: &GuildContext, method: &Method, body: &Bytes) -> Response {
+    if !ctx.has(security::COMMANDS_MANAGE) && !ctx.has(security::SYSTEM_VIEW) {
+        return forbidden();
+    }
+    let guild_id = ctx.guild_id();
+    match *method {
+        Method::GET => ok(crate::storage::economy::dashboard_data(&guild_id)),
+        Method::PATCH | Method::POST => {
+            let payload = match parse_body_object(body) {
+                Ok(value) => value,
+                Err(resp) => return resp,
+            };
+            let value = payload.get("settings").cloned().unwrap_or(payload);
+            let settings: crate::storage::economy::EconomySettings = match serde_json::from_value(value) {
+                Ok(settings) => settings,
+                Err(err) => return error(StatusCode::BAD_REQUEST, "bad_settings", &format!("Nieprawidłowa konfiguracja: {err}")),
+            };
+            if let Err(err) = crate::storage::economy::save_settings(&guild_id, &settings) {
+                return error(StatusCode::BAD_REQUEST, "bad_settings", &err.to_string());
+            }
+            crate::storage::economy::audit(&guild_id, &ctx.member_id(), "settings_update", "economy_settings", "Zmiana konfiguracji ekonomii przez dashboard", "", chrono::Utc::now().timestamp());
+            ok(json!({"ok": true, "settings": settings}))
+        }
+        _ => method_not_allowed(Some("GET, PATCH")),
+    }
 }
 
 async fn collection_api(

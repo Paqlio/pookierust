@@ -294,6 +294,8 @@ pub struct ActiveRoll {
     pub claimed_by: Option<String>,
     pub claimed_at: Option<i64>,
     pub message_id: Option<String>,
+    pub price: i64,
+    pub price_version: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -627,6 +629,14 @@ fn db() -> Option<&'static CollectionDb> {
     DB.get()
 }
 
+pub fn shared_connection() -> Option<&'static Mutex<Connection>> {
+    db().map(|db| &db.connection)
+}
+
+pub fn data_dir_path() -> Option<PathBuf> {
+    db().map(|db| db.data_dir.clone())
+}
+
 pub fn init(data_dir: &PathBuf) -> Result<(), String> {
     if DB.get().is_some() {
         return Ok(());
@@ -640,6 +650,12 @@ pub fn init(data_dir: &PathBuf) -> Result<(), String> {
     connection
         .execute_batch(SCHEMA)
         .map_err(|err| err.to_string())?;
+    for sql in [
+        "ALTER TABLE active_rolls ADD COLUMN price INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE active_rolls ADD COLUMN price_version INTEGER NOT NULL DEFAULT 1",
+    ] {
+        let _ = connection.execute(sql, []);
+    }
     let db = CollectionDb {
         connection: Mutex::new(connection),
         data_dir: data_dir.clone(),
@@ -1204,6 +1220,8 @@ pub struct CreateRollRequest<'a> {
     pub filter_type: &'a str,
     pub settings: &'a CollectionSettings,
     pub replace_roll_id: Option<&'a str>,
+    pub price: i64,
+    pub price_version: i64,
 }
 
 pub fn create_roll(req: CreateRollRequest<'_>, now: i64) -> Result<LimitsInfo, String> {
@@ -1315,8 +1333,8 @@ pub fn create_roll(req: CreateRollRequest<'_>, now: i64) -> Result<LimitsInfo, S
         0
     };
     tx.execute(
-        "INSERT INTO active_rolls(roll_id, guild_id, channel_id, user_id, character_id, rarity, filter_type, created_at, expires_at, priority_until, status)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'open')",
+        "INSERT INTO active_rolls(roll_id, guild_id, channel_id, user_id, character_id, rarity, filter_type, created_at, expires_at, priority_until, status, price, price_version)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'open',?11,?12)",
         params![
             req.roll_id,
             req.guild_id,
@@ -1327,7 +1345,9 @@ pub fn create_roll(req: CreateRollRequest<'_>, now: i64) -> Result<LimitsInfo, S
             req.filter_type,
             now,
             expires_at,
-            priority_until
+            priority_until,
+            req.price,
+            req.price_version
         ],
     )
     .map_err(|err| err.to_string())?;
@@ -1359,14 +1379,58 @@ fn row_to_active_roll(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActiveRoll> {
         claimed_by: row.get(11)?,
         claimed_at: row.get(12)?,
         message_id: row.get(13)?,
+        price: row.get(14).unwrap_or(0),
+        price_version: row.get(15).unwrap_or(1),
     })
+}
+
+pub(crate) fn get_active_roll_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    roll_id: &str,
+) -> Option<ActiveRoll> {
+    tx.query_row(
+        "SELECT roll_id,guild_id,channel_id,user_id,character_id,rarity,filter_type,created_at,expires_at,priority_until,status,claimed_by,claimed_at,message_id,price,price_version FROM active_rolls WHERE roll_id=?1",
+        params![roll_id],
+        row_to_active_roll,
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+pub(crate) fn get_character_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    character_id: i64,
+) -> Option<CharacterRow> {
+    tx.query_row(
+        &format!("SELECT {CHAR_COLS} FROM characters WHERE character_id=?1"),
+        params![character_id],
+        row_to_character,
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+pub(crate) fn get_settings_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    guild_id: &str,
+) -> CollectionSettings {
+    tx.query_row(
+        "SELECT value_json FROM collection_settings WHERE guild_id=?1",
+        params![guild_id],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|text| serde_json::from_str(&text).ok())
+    .unwrap_or_default()
 }
 
 pub fn get_active_roll(roll_id: &str) -> Option<ActiveRoll> {
     let db = db()?;
     let conn = db.connection.lock().unwrap_or_else(|e| e.into_inner());
     conn.query_row(
-        "SELECT roll_id,guild_id,channel_id,user_id,character_id,rarity,filter_type,created_at,expires_at,priority_until,status,claimed_by,claimed_at,message_id FROM active_rolls WHERE roll_id=?1",
+        "SELECT roll_id,guild_id,channel_id,user_id,character_id,rarity,filter_type,created_at,expires_at,priority_until,status,claimed_by,claimed_at,message_id,price,price_version FROM active_rolls WHERE roll_id=?1",
         params![roll_id],
         row_to_active_roll,
     )
@@ -1480,7 +1544,7 @@ pub fn claim_character(
     };
     let roll = tx
         .query_row(
-            "SELECT roll_id,guild_id,channel_id,user_id,character_id,rarity,filter_type,created_at,expires_at,priority_until,status,claimed_by,claimed_at,message_id FROM active_rolls WHERE roll_id=?1",
+            "SELECT roll_id,guild_id,channel_id,user_id,character_id,rarity,filter_type,created_at,expires_at,priority_until,status,claimed_by,claimed_at,message_id,price,price_version FROM active_rolls WHERE roll_id=?1",
             params![roll_id],
             row_to_active_roll,
         )
@@ -1805,14 +1869,7 @@ pub fn increase_bond(
 }
 
 pub fn wallet_balance(guild_id: &str, user_id: &str) -> i64 {
-    let Some(db) = db() else { return 0 };
-    let conn = db.connection.lock().unwrap_or_else(|e| e.into_inner());
-    conn.query_row(
-        "SELECT balance FROM crystal_wallets WHERE guild_id=?1 AND user_id=?2",
-        params![guild_id, user_id],
-        |row| row.get(0),
-    )
-    .unwrap_or(0)
+    crate::storage::economy::get_balance(guild_id, user_id)
 }
 
 fn add_crystals_tx(
@@ -1879,22 +1936,9 @@ pub fn claim_daily_crystals(
     settings: &CollectionSettings,
     now: i64,
 ) -> Result<i64, String> {
-    if !settings.release_enabled && settings.daily_crystals <= 0 {
-        return Err("Ekonomia kryształów jest wyłączona.".into());
-    }
-    let amount = settings.daily_crystals.max(0);
-    if amount == 0 {
-        return Err("Dzienna nagroda jest wyłączona.".into());
-    }
-    let day = warsaw_day(now);
-    let granted = grant_crystals(guild_id, user_id, amount, "daily", &day, now);
-    if granted == 0 {
-        Err("Odebrałeś/aś już dzisiejszą nagrodę. Wróć jutro!".into())
-    } else {
-        Ok(granted)
-    }
+    let _ = settings;
+    crate::storage::economy::claim_daily_crystals_compat(guild_id, user_id, settings, now)
 }
-
 pub fn release_character(
     guild_id: &str,
     user_id: &str,
@@ -1945,13 +1989,15 @@ pub fn release_character(
         params![guild_id, character_id, user_id, now],
     )
     .ok();
-    let rewarded = add_crystals_tx(
+    let rewarded = crate::storage::economy::credit_tx(
         &tx,
         guild_id,
         user_id,
         settings.release_crystals.max(0),
-        "release",
-        &character_id.to_string(),
+        crate::storage::economy::KIND_SALE,
+        "anime_collection",
+        &format!("Wypuszczenie postaci #{character_id}"),
+        &format!("release:{guild_id}:{user_id}:{character_id}"),
         now,
     )
     .unwrap_or(0);
@@ -2055,7 +2101,17 @@ pub fn evaluate_achievements(
             )
             .unwrap_or(0);
         if changed > 0 {
-            let _ = add_crystals_tx(&tx, guild_id, user_id, *reward, "achievement", key, now);
+            let _ = crate::storage::economy::credit_tx(
+                &tx,
+                guild_id,
+                user_id,
+                *reward,
+                crate::storage::economy::KIND_ACHIEVEMENT,
+                "anime_collection",
+                &format!("Osiągnięcie: {label}"),
+                &format!("achievement:{guild_id}:{user_id}:{key}"),
+                now,
+            );
             unlocked.push((key.to_string(), format!("{label}: {description}"), *reward));
         }
     }
@@ -2538,30 +2594,6 @@ pub fn trade_finalize(trade_id: &str, user_id: &str, now: i64) -> Result<TradeRo
             return Err("Odbiorca nie posiada już oczekiwanej postaci.".into());
         }
     }
-    if trade.offered_crystals > 0 {
-        let balance: i64 = tx
-            .query_row(
-                "SELECT balance FROM crystal_wallets WHERE guild_id=?1 AND user_id=?2",
-                params![trade.guild_id, trade.from_user_id],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        if balance < trade.offered_crystals {
-            return Err("Autor oferty nie ma wystarczającej liczby kryształów.".into());
-        }
-    }
-    if trade.requested_crystals > 0 {
-        let balance: i64 = tx
-            .query_row(
-                "SELECT balance FROM crystal_wallets WHERE guild_id=?1 AND user_id=?2",
-                params![trade.guild_id, trade.to_user_id],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        if balance < trade.requested_crystals {
-            return Err("Odbiorca nie ma wystarczającej liczby kryształów.".into());
-        }
-    }
     for char_id in &offered {
         tx.execute(
             "DELETE FROM ownership WHERE guild_id=?1 AND character_id=?2",
@@ -2607,50 +2639,32 @@ pub fn trade_finalize(trade_id: &str, user_id: &str, now: i64) -> Result<TradeRo
         .ok();
     }
     if trade.offered_crystals > 0 {
-        tx.execute(
-            "UPDATE crystal_wallets SET balance=balance-?3 WHERE guild_id=?1 AND user_id=?2",
-            params![trade.guild_id, trade.from_user_id, trade.offered_crystals],
+        crate::storage::economy::transfer_tx(
+            &tx,
+            &trade.guild_id,
+            &trade.from_user_id,
+            &trade.to_user_id,
+            trade.offered_crystals,
+            "anime_collection",
+            &format!("Wymiana {trade_id}: monety oferującego"),
+            &format!("trade:{trade_id}:offer"),
+            now,
         )
         .map_err(|err| err.to_string())?;
-        tx.execute(
-            "INSERT INTO crystal_wallets(guild_id, user_id, balance) VALUES (?1,?2,?3)
-             ON CONFLICT(guild_id, user_id) DO UPDATE SET balance=balance+?3",
-            params![trade.guild_id, trade.to_user_id, trade.offered_crystals],
-        )
-        .map_err(|err| err.to_string())?;
-        tx.execute(
-            "INSERT INTO crystal_transactions(guild_id, user_id, amount, reason, ref, created_at) VALUES (?1,?2,?3,'trade',?4,?5)",
-            params![trade.guild_id, trade.from_user_id, -trade.offered_crystals, trade_id, now],
-        )
-        .ok();
-        tx.execute(
-            "INSERT INTO crystal_transactions(guild_id, user_id, amount, reason, ref, created_at) VALUES (?1,?2,?3,'trade',?4,?5)",
-            params![trade.guild_id, trade.to_user_id, trade.offered_crystals, trade_id, now],
-        )
-        .ok();
     }
     if trade.requested_crystals > 0 {
-        tx.execute(
-            "UPDATE crystal_wallets SET balance=balance-?3 WHERE guild_id=?1 AND user_id=?2",
-            params![trade.guild_id, trade.to_user_id, trade.requested_crystals],
+        crate::storage::economy::transfer_tx(
+            &tx,
+            &trade.guild_id,
+            &trade.to_user_id,
+            &trade.from_user_id,
+            trade.requested_crystals,
+            "anime_collection",
+            &format!("Wymiana {trade_id}: monety odbiorcy"),
+            &format!("trade:{trade_id}:request"),
+            now,
         )
         .map_err(|err| err.to_string())?;
-        tx.execute(
-            "INSERT INTO crystal_wallets(guild_id, user_id, balance) VALUES (?1,?2,?3)
-             ON CONFLICT(guild_id, user_id) DO UPDATE SET balance=balance+?3",
-            params![trade.guild_id, trade.from_user_id, trade.requested_crystals],
-        )
-        .map_err(|err| err.to_string())?;
-        tx.execute(
-            "INSERT INTO crystal_transactions(guild_id, user_id, amount, reason, ref, created_at) VALUES (?1,?2,?3,'trade',?4,?5)",
-            params![trade.guild_id, trade.to_user_id, -trade.requested_crystals, trade_id, now],
-        )
-        .ok();
-        tx.execute(
-            "INSERT INTO crystal_transactions(guild_id, user_id, amount, reason, ref, created_at) VALUES (?1,?2,?3,'trade',?4,?5)",
-            params![trade.guild_id, trade.from_user_id, trade.requested_crystals, trade_id, now],
-        )
-        .ok();
     }
     tx.execute(
         "UPDATE trades SET status='completed', updated_at=?2 WHERE id=?1",
@@ -2810,7 +2824,7 @@ pub fn admin_stats(guild_id: &str) -> Value {
         "completedTrades": scalar("SELECT COUNT(*) FROM trades WHERE guild_id=?1 AND status='completed'"),
         "blockedUsers": scalar("SELECT COUNT(*) FROM blocked_users WHERE guild_id=?1"),
         "migrationConflicts": scalar("SELECT COUNT(*) FROM migration_conflicts WHERE guild_id=?1"),
-        "totalCrystals": conn.query_row("SELECT COALESCE(SUM(balance),0) FROM crystal_wallets WHERE guild_id=?1", params![guild_id], |r| r.get::<_, i64>(0)).unwrap_or(0),
+        "totalCrystals": conn.query_row("SELECT COALESCE(SUM(cash+bank+reserved),0) FROM economy_accounts WHERE guild_id=?1", params![guild_id], |r| r.get::<_, i64>(0)).unwrap_or(0),
     })
 }
 

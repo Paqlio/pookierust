@@ -158,6 +158,14 @@ async fn handle_message(ctx: &Context, message: &Message) {
     let settings = state().settings_shared();
     let user_id = message.author.id;
     let user_key = user_id.to_string();
+    let _economy_reward = crate::storage::economy::try_text_reward(
+        &guild_id.to_string(),
+        &message.channel_id.to_string(),
+        &user_key,
+        &message.content,
+        &[],
+        crate::storage::economy::now_epoch(),
+    );
     if !text_cooldown_ok(&user_key, settings.level_cooldown_seconds) {
         return;
     }
@@ -186,20 +194,19 @@ async fn handle_message(ctx: &Context, message: &Message) {
         hour,
     );
     state().weekly.add_xp(&user_key, settings.level_text_xp);
-    if new_level > 0
-        && let Some(channel_id) = level_up_channel(ctx, guild_id) {
+    if new_level > 0 {
+        crate::storage::economy::reward_level_up(&guild_id.to_string(), &user_key, old_level, new_level, "text", crate::storage::economy::now_epoch());
+        if let Some(channel_id) = level_up_channel(ctx, guild_id) {
             send_level_up(ctx, guild_id, user_id, channel_id, true, new_level).await;
         }
+    }
 }
 
 async fn voice_tick(ctx: &Context) {
     let settings = state().settings_shared();
     let min_members = settings.voice_min_members.max(1);
     let voice_xp = settings.level_voice_xp;
-    if voice_xp <= 0 {
-        return;
-    }
-    let mut work: Vec<(GuildId, Vec<UserId>)> = Vec::new();
+    let mut work: Vec<(GuildId, Vec<(UserId, ChannelId)>)> = Vec::new();
     for guild_id in ctx.cache.guilds() {
         let Some(guild) = ctx.cache.guild(guild_id) else {
             continue;
@@ -234,12 +241,14 @@ async fn voice_tick(ctx: &Context) {
                 .push((state_voice.user_id, can_earn));
         }
         let mut eligible = Vec::new();
-        for users in by_channel.into_values() {
+        for (channel_id, users) in by_channel {
             if users.len() as i64 >= min_members {
+                let channel_for_users = users.iter().map(|(u, _)| *u).next();
+                let _ = channel_for_users;
                 eligible.extend(
                     users
                         .into_iter()
-                        .filter_map(|(user_id, can_earn)| can_earn.then_some(user_id)),
+                        .filter_map(|(user_id, can_earn)| can_earn.then_some((user_id, channel_id))),
                 );
             }
         }
@@ -248,10 +257,17 @@ async fn voice_tick(ctx: &Context) {
         }
     }
     for (guild_id, users) in work {
-        for user_id in users {
+        for (user_id, channel_id) in users {
             let user_key = user_id.to_string();
+            let _ = crate::storage::economy::on_voice_minute(
+                &guild_id.to_string(),
+                &channel_id.to_string(),
+                &user_key,
+                &[],
+                crate::storage::economy::now_epoch(),
+            );
             let old_level = state().levels.entry(&user_key).voice_level;
-            let new_level = state().levels.add_xp(&user_key, false, voice_xp);
+            let new_level = if voice_xp > 0 { state().levels.add_xp(&user_key, false, voice_xp) } else { 0 };
             let level_ups = if new_level > 0 {
                 (new_level - old_level).max(0) as i64
             } else {
@@ -267,11 +283,15 @@ async fn voice_tick(ctx: &Context) {
                 &day,
                 hour,
             );
-            state().weekly.add_xp(&user_key, voice_xp);
-            if new_level > 0
-                && let Some(channel_id) = level_up_channel(ctx, guild_id) {
+            if voice_xp > 0 {
+                state().weekly.add_xp(&user_key, voice_xp);
+            }
+            if new_level > 0 {
+                crate::storage::economy::reward_level_up(&guild_id.to_string(), &user_key, old_level, new_level, "voice", crate::storage::economy::now_epoch());
+                if let Some(channel_id) = level_up_channel(ctx, guild_id) {
                     send_level_up(ctx, guild_id, user_id, channel_id, false, new_level).await;
                 }
+            }
         }
     }
 }

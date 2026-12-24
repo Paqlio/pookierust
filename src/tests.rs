@@ -225,6 +225,13 @@ fn command_registry_matches_catalog() {
         "ban",
         "buziak",
         "dodaj-do-zgloszenia",
+        "daily",
+        "ekonomia-admin",
+        "ekwipunek",
+        "portfel",
+        "przelew",
+        "rynek",
+        "sklep",
         "dodajxp",
         "dodajzaproszenia",
         "dopasowanie",
@@ -343,6 +350,7 @@ fn command_permissions_anime_structure_and_help_categories() {
         .collect();
     let admin_commands = [
         "anime-admin",
+        "ekonomia-admin",
         "kolekcja-admin",
         "wrapped-admin",
         "panel",
@@ -596,6 +604,8 @@ fn collection_limits_claims_pity_and_trades() {
         filter_type: "all",
         settings: &settings,
         replace_roll_id: None,
+        price: 500,
+        price_version: 1,
     };
     let limits = c::create_roll(req, now).expect("roll");
     assert_eq!(limits.max, 10);
@@ -611,6 +621,8 @@ fn collection_limits_claims_pity_and_trades() {
             filter_type: "all",
             settings: &settings,
             replace_roll_id: None,
+            price: 100,
+            price_version: 1,
         },
         now + 4,
     );
@@ -671,6 +683,8 @@ fn collection_limits_claims_pity_and_trades() {
             filter_type: "all",
             settings: &settings,
             replace_roll_id: None,
+            price: 100,
+            price_version: 1,
         },
         now + 100,
     )
@@ -950,4 +964,175 @@ fn command_definitions_hash_is_deterministic() {
     let serialized = serde_json::to_value(&definitions).unwrap_or_default();
     assert!(serialized.to_string().contains("description"));
     assert!(serialized.to_string().contains("options"));
+}
+
+#[test]
+fn economy_invariants_transfer_daily_idempotency_and_purchase() {
+    use crate::storage::collection as c;
+    use crate::storage::economy as e;
+    let _ = crate::state::init_state(temp_dir("economy_test"));
+    let guild = "777000111222333444";
+    let a = "777000111222333445";
+    let b = "777000111222333446";
+    let settings = e::EconomySettings {
+        starting_balance: 500,
+        max_balance: 1_000_000,
+        ..Default::default()
+    };
+    e::save_settings(guild, &settings).expect("settings");
+    let wallet_a = e::get_wallet(guild, a).expect("wallet a");
+    let wallet_b = e::get_wallet(guild, b).expect("wallet b");
+    assert_eq!(wallet_a.cash, 500);
+    assert_eq!(wallet_b.cash, 500);
+    let before_supply = wallet_a.net_worth + wallet_b.net_worth;
+    let tx = e::transfer(
+        guild,
+        a,
+        b,
+        120,
+        "test",
+        "Przelew testowy",
+        "test-transfer-1",
+    )
+    .expect("transfer");
+    assert_eq!(tx.amount, -120);
+    let wallet_a = e::get_wallet(guild, a).unwrap();
+    let wallet_b = e::get_wallet(guild, b).unwrap();
+    assert_eq!(wallet_a.cash, 380);
+    assert_eq!(wallet_b.cash, 620);
+    assert_eq!(
+        wallet_a.net_worth + wallet_b.net_worth,
+        before_supply,
+        "przelew nie może tworzyć pieniędzy"
+    );
+    assert!(matches!(
+        e::transfer(guild, a, b, 120, "test", "Duplikat", "test-transfer-1"),
+        Err(e::EconomyError::TransactionAlreadyProcessed)
+    ));
+    assert!(matches!(
+        e::withdraw(
+            guild,
+            a,
+            999_999,
+            e::KIND_PURCHASE,
+            "test",
+            "Za dużo",
+            "withdraw-too-much",
+            json!({})
+        ),
+        Err(e::EconomyError::InsufficientFunds { .. })
+    ));
+    assert!(matches!(
+        e::deposit(guild, a, 0, e::KIND_TEXT, "test", "Zero", "zero", json!({})),
+        Err(e::EconomyError::InvalidAmount)
+    ));
+    assert!(matches!(
+        e::deposit(
+            guild,
+            a,
+            i64::MAX,
+            e::KIND_ADMIN_GRANT,
+            "test",
+            "Overflow",
+            "overflow",
+            json!({})
+        ),
+        Err(e::EconomyError::LimitExceeded(_))
+    ));
+    let (reward, streak, _) = e::claim_daily(guild, a, 1_800_000_000).expect("daily");
+    assert_eq!((reward, streak), (100, 1));
+    assert!(
+        e::claim_daily(guild, a, 1_800_000_100).is_err(),
+        "druga nagroda tego samego dnia musi być zablokowana"
+    );
+    let (reward2, streak2, _) = e::claim_daily(guild, a, 1_800_000_000 + 86_400).expect("daily 2");
+    assert_eq!((reward2, streak2), (110, 2));
+    let wallet_before = e::get_wallet(guild, a).unwrap().cash;
+    let reservation = e::reserve(guild, a, 50, "test", "Rezerwacja", "reserve-1").expect("reserve");
+    assert_eq!(e::get_wallet(guild, a).unwrap().cash, wallet_before - 50);
+    e::release_reservation(guild, &reservation, "release-1").expect("release");
+    assert_eq!(e::get_wallet(guild, a).unwrap().cash, wallet_before);
+    // Integracja z Anime Collection: zakup postaci za monety.
+    let _ = c::upsert_characters(&[c::CharacterRow {
+        character_id: 910000001,
+        name: "Ekonomiczna Postać".into(),
+        native_name: String::new(),
+        image: String::new(),
+        site_url: "https://anilist.co/character/910000001".into(),
+        description: String::new(),
+        favourites: 10_000,
+        gender: "Female".into(),
+        has_anime: true,
+        has_manga: false,
+        series: "Test".into(),
+        series_json: vec!["Test".into()],
+        rarity: "rare".into(),
+        value: 700,
+        updated_at: 1,
+        blocked: false,
+    }]);
+    let now = 1_800_000_000 + 2 * 86_400;
+    let roll_id = "economy-purchase-roll";
+    c::create_roll(
+        c::CreateRollRequest {
+            roll_id,
+            guild_id: guild,
+            channel_id: "777000111222333447",
+            user_id: b,
+            character_id: 910000001,
+            rarity: "rare",
+            filter_type: "all",
+            settings: &c::CollectionSettings::default(),
+            replace_roll_id: None,
+            price: 200,
+            price_version: 1,
+        },
+        now,
+    )
+    .expect("roll");
+    // nieudany zakup przy braku środków nie zabiera pieniędzy ani postaci
+    let target_user = "777000111222333448";
+    let _ = e::get_wallet(guild, target_user).expect("poor wallet");
+    let _ = e::withdraw(
+        guild,
+        target_user,
+        500,
+        e::KIND_ADMIN_REMOVE,
+        "test",
+        "Wyczerpanie salda",
+        "poor-withdraw",
+        json!({}),
+    );
+    let poor = e::purchase_character_offer(guild, target_user, roll_id, now + 30);
+    assert!(matches!(
+        poor,
+        e::CharacterPurchaseOutcome::InsufficientFunds { .. }
+    ));
+    let buyer_before = e::get_wallet(guild, b).unwrap().cash;
+    let outcome = e::purchase_character_offer(guild, b, roll_id, now + 30);
+    assert!(matches!(
+        outcome,
+        e::CharacterPurchaseOutcome::Bought { price: 200, .. }
+    ));
+    assert_eq!(e::get_wallet(guild, b).unwrap().cash, buyer_before - 200);
+    assert_eq!(c::owner_of(guild, 910000001).expect("owner").0, b);
+    assert!(matches!(
+        e::purchase_character_offer(guild, a, roll_id, now + 31),
+        e::CharacterPurchaseOutcome::AlreadyClaimed
+            | e::CharacterPurchaseOutcome::AlreadyOwned { .. }
+    ));
+    let ledger = e::get_transactions(guild, b, 20);
+    assert!(
+        ledger
+            .iter()
+            .any(|row| row.kind == e::KIND_PURCHASE && row.amount == -200)
+    );
+    let data = e::dashboard_data(guild);
+    assert!(
+        data.get("stats")
+            .and_then(|s| s.get("transactionCount"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            > 0
+    );
 }

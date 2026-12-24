@@ -2,6 +2,7 @@ pub mod analytics;
 pub mod anime;
 pub mod coinflip;
 pub mod collection;
+pub mod economy;
 pub mod json;
 pub mod levels;
 pub mod member_events;

@@ -16,7 +16,7 @@ use crate::core::{
     CommandRegistration, ModalHandler, ModalRegistration, SelectHandler, SelectRegistration,
     SlashCommand,
 };
-use crate::storage::collection::{self, ActiveRoll, CharacterRow, ClaimOutcome, CollectionSettings, LeaderboardRow, TradeRow};
+use crate::storage::collection::{self, ActiveRoll, CharacterRow, CollectionSettings, LeaderboardRow, TradeRow};
 use crate::ui::{self, card};
 use crate::utils::anilist;
 use crate::utils::interaction::{
@@ -368,6 +368,15 @@ async fn build_roll_panel(
         panel = panel.image(ch.image.clone());
     }
 
+    let econ = crate::storage::economy::get_settings(&roll.guild_id);
+    let price = if roll.price > 0 {
+        roll.price
+    } else {
+        crate::storage::economy::character_price(&roll.guild_id, ch).0
+    };
+    let buyer_balance = crate::storage::economy::get_balance(&roll.guild_id, &viewer_id.to_string());
+    let buyer_after = buyer_balance - price;
+    let affordable = buyer_balance >= price;
     if let Some((owner_id, claimed_at, tradeable, _)) = owner.as_ref() {
         let (name, avatar) = user_display(ctx, guild_id, owner_id).await;
         let bond = collection::ownership_for_user(&roll.guild_id, owner_id, ch.character_id)
@@ -405,24 +414,47 @@ async fn build_roll_panel(
             _ => format!("Karta zarezerwowana dla <@{}> do <t:{}:t>.", roll.user_id, roll.priority_until),
         };
         let claim_note = if limits.claim_next_at > now {
-            format!("Następne przejęcie: <t:{}:R>", limits.claim_next_at)
+            format!("Następny zakup z losowania: <t:{}:R>", limits.claim_next_at)
         } else {
-            "Możesz teraz przejąć postać.".to_string()
+            "Możesz teraz kupić postać.".to_string()
+        };
+        let money_line = if affordable {
+            format!(
+                "`💰`〡Cena: **{}** • saldo: **{}** • po zakupie: **{}**",
+                econ.format_money(price),
+                econ.format_money(buyer_balance),
+                econ.format_money(buyer_after)
+            )
+        } else {
+            format!(
+                "`💰`〡Cena: **{}** • masz: **{}** • brakuje: **{}**\n-# Zarabiaj przez aktywność tekstową, voice, `/daily`, poziomy i osiągnięcia.",
+                econ.format_money(price),
+                econ.format_money(buyer_balance),
+                econ.format_money((price - buyer_balance).max(0))
+            )
         };
         panel = panel.text(format!(
-            "`✨`〡**Dostępna do przejęcia!**\n-# {priority_note}\n-# {claim_note}"
+            "`✨`〡**Dostępna do zakupu!**\n{money_line}\n-# {priority_note}\n-# {claim_note} • oferta wygasa <t:{}:R>",
+            roll.expires_at
         ));
     }
 
     let roll_id = roll.roll_id.as_str();
     let mut buttons = Vec::new();
     if owner.is_none() && !expired {
-        let claim_available = limits.claim_next_at <= now;
+        let claim_available = limits.claim_next_at <= now && affordable;
+        let label = if limits.claim_next_at > now {
+            "Limit zakupów".to_string()
+        } else if affordable {
+            format!("Kup za {} {}", price, econ.currency_symbol)
+        } else {
+            format!("Brakuje {} {}", (price - buyer_balance).max(0), econ.currency_symbol)
+        };
         buttons.push(
             ui::button(
                 format!("{COLLECTION_PREFIX}claim:{roll_id}"),
-                if claim_available { "Przejmij" } else { "Limit przejęć" },
-                ButtonStyle::Primary,
+                label,
+                if claim_available { ButtonStyle::Success } else { ButtonStyle::Secondary },
             )
             .disabled(!claim_available),
         );
@@ -507,6 +539,7 @@ async fn generate_roll(
     } else {
         0
     };
+    let (price, price_version) = crate::storage::economy::character_price(&guild_key, &character);
     let draft = ActiveRoll {
         roll_id: roll_id.clone(),
         guild_id: guild_key.clone(),
@@ -522,6 +555,8 @@ async fn generate_roll(
         claimed_by: None,
         claimed_at: None,
         message_id: None,
+        price,
+        price_version,
     };
     let owner = collection::owner_of(&guild_key, character.character_id);
     let owner_info = match owner.as_ref() {
@@ -544,6 +579,8 @@ async fn generate_roll(
             filter_type,
             settings: &settings,
             replace_roll_id,
+            price,
+            price_version,
         },
         now,
     )?;
@@ -611,7 +648,7 @@ fn collection_panel(
     let end = (start + PAGE_SIZE).min(entries.len());
     let mut panel = ui::brand("Kolekcja postaci")
         .text(format!(
-            "## Kolekcja: {owner_mention}\n`✨`〡Postaci: **{}** • Wartość: **{}** kryształów",
+            "## Kolekcja: {owner_mention}\n`✨`〡Postaci: **{}** • Wartość: **{}** monet",
             summary.count,
             summary.total_value
         ))
@@ -1116,7 +1153,7 @@ fn trade_panel(guild_id: &str, trade: &TradeRow, viewer_id: u64) -> ui::Panel {
             format!(
                 "{}{}",
                 format_items(offered),
-                if trade.offered_crystals > 0 { format!("\n`💎`〡**{}** kryształów", trade.offered_crystals) } else { String::new() }
+                if trade.offered_crystals > 0 { format!("\n`💎`〡**{}** monet", trade.offered_crystals) } else { String::new() }
             ),
         )
         .field(
@@ -1124,7 +1161,7 @@ fn trade_panel(guild_id: &str, trade: &TradeRow, viewer_id: u64) -> ui::Panel {
             format!(
                 "{}{}",
                 format_items(requested),
-                if trade.requested_crystals > 0 { format!("\n`💎`〡**{}** kryształów", trade.requested_crystals) } else { String::new() }
+                if trade.requested_crystals > 0 { format!("\n`💎`〡**{}** monet", trade.requested_crystals) } else { String::new() }
             ),
         );
     let viewer_is_sender = viewer_id.to_string() == trade.from_user_id;
@@ -1195,8 +1232,8 @@ impl SlashCommand for WymianaCommand {
             .add_option(
                 CreateCommandOption::new(CommandOptionType::User, "uzytkownik", "Odbiorca wymiany").required(true),
             )
-            .add_option(CreateCommandOption::new(CommandOptionType::Integer, "krysztaly", "Kryształy oferowane przez Ciebie").min_int_value(0))
-            .add_option(CreateCommandOption::new(CommandOptionType::Integer, "oczekiwane-krysztaly", "Kryształy oczekiwane od odbiorcy").min_int_value(0))
+            .add_option(CreateCommandOption::new(CommandOptionType::Integer, "krysztaly", "Monety oferowane przez Ciebie").min_int_value(0))
+            .add_option(CreateCommandOption::new(CommandOptionType::Integer, "oczekiwane-krysztaly", "Monety oczekiwane od odbiorcy").min_int_value(0))
     }
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
@@ -1224,7 +1261,7 @@ impl SlashCommand for WymianaCommand {
             let offered_crystals = crate::utils::interaction::integer_option(command, "krysztaly").unwrap_or(0).max(0);
             let requested_crystals = crate::utils::interaction::integer_option(command, "oczekiwane-krysztaly").unwrap_or(0).max(0);
             if offered_crystals > collection::wallet_balance(&guild_key, &from_id.to_string()) {
-                reply_panel(ctx, command, ui::warn("Za mało kryształów").text("Nie masz wystarczającej liczby kryształów.").footer(), true).await;
+                reply_panel(ctx, command, ui::warn("Za mało monet").text("Nie masz wystarczającej liczby monet.").footer(), true).await;
                 return;
             }
             match collection::trade_create(&guild_key, &from_id.to_string(), &to_id.to_string(), offered_crystals, requested_crystals, collection::now_epoch()) {
@@ -1268,7 +1305,7 @@ fn center_panel(guild_id: &str, user_id: &str, view: &str, rank_period: &str) ->
                 let status = achievement.unlocked_at.map(|t| format!("<t:{t}:R>")).unwrap_or_else(|| "zablokowane".into());
                 panel = panel.field(
                     format!("{} {}", if achievement.unlocked_at.is_some() { "✅" } else { "🔒" }, achievement.label),
-                    format!("{}\n-# {} • nagroda: **{}** kryształów", achievement.description, status, achievement.reward_crystals),
+                    format!("{}\n-# {} • nagroda: **{}** monet", achievement.description, status, achievement.reward_crystals),
                 );
             }
             panel.footer()
@@ -1288,9 +1325,9 @@ fn center_panel(guild_id: &str, user_id: &str, view: &str, rank_period: &str) ->
         }
         "crystals" => {
             let history = collection::crystal_history(guild_id, user_id, 10);
-            let mut panel = ui::brand("Kryształy kolekcjonera").field(
+            let mut panel = ui::brand("Monety kolekcjonera").field(
                 "`💎`〡Saldo",
-                format!("**{}** kryształów", crystals),
+                format!("**{}** monet", crystals),
             );
             if history.is_empty() {
                 panel = panel.text("Brak historii transakcji.");
@@ -1364,7 +1401,7 @@ fn center_panel(guild_id: &str, user_id: &str, view: &str, rank_period: &str) ->
             };
             ui::brand("Centrum kolekcjonera")
                 .text(format!(
-                    "## Kolekcjoner <@{user_id}>\n`💎`〡Kryształy: **{crystals}** • `🏅`〡Osiągnięcia: **{unlocked}/{}** • `💫`〡Wishlist: **{}/{}**",
+                    "## Kolekcjoner <@{user_id}>\n`💎`〡Monety: **{crystals}** • `🏅`〡Osiągnięcia: **{unlocked}/{}** • `💫`〡Wishlist: **{}/{}**",
                     achievements.len(),
                     wishlist.len(),
                     settings.wishlist_limit
@@ -1396,7 +1433,7 @@ fn center_panel(guild_id: &str, user_id: &str, view: &str, rank_period: &str) ->
                 .field(
                     "`🃏`〡Kolekcja",
                     format!(
-                        "postaci **{}** • wartość **{}** kryształów\n-# najrzadsza: {} • ulubiona: {}",
+                        "postaci **{}** • wartość **{}** monet\n-# najrzadsza: {} • ulubiona: {}",
                         summary.count,
                         summary.total_value,
                         if summary.rarest_name.is_empty() { "brak" } else { summary.rarest_name.as_str() },
@@ -1417,7 +1454,7 @@ fn center_panel(guild_id: &str, user_id: &str, view: &str, rank_period: &str) ->
                     ui::button(format!("{COLLECTION_PREFIX}center:ranking"), "Rankingi", ButtonStyle::Secondary),
                     ui::button(format!("{COLLECTION_PREFIX}center:achievements"), "Osiągnięcia", ButtonStyle::Secondary),
                     ui::button(format!("{COLLECTION_PREFIX}center:trades"), "Wymiany", ButtonStyle::Secondary),
-                    ui::button(format!("{COLLECTION_PREFIX}center:crystals"), "Kryształy", ButtonStyle::Secondary),
+                    ui::button(format!("{COLLECTION_PREFIX}center:crystals"), "Monety", ButtonStyle::Secondary),
                     ui::button(format!("{COLLECTION_PREFIX}daily"), "Odbierz dzienną nagrodę", ButtonStyle::Primary),
                 ])
                 .footer()
@@ -1460,7 +1497,7 @@ fn admin_panel(guild_id: &str) -> ui::Panel {
         .field(
             "`📊`〡Przegląd",
             format!(
-                "postacie w puli **{}** (zablokowane {}) • kolekcje **{}** • aktywne losowania **{}**\n-# łącznie losowań **{}** • wymiany: aktywne **{}**, zakończone **{}** • kryształy **{}** • konflikty migracji **{}**",
+                "postacie w puli **{}** (zablokowane {}) • kolekcje **{}** • aktywne losowania **{}**\n-# łącznie losowań **{}** • wymiany: aktywne **{}**, zakończone **{}** • monety **{}** • konflikty migracji **{}**",
                 field("characters"), field("blockedCharacters"), field("ownerships"), field("activeRolls"),
                 field("totalRolls"), field("activeTrades"), field("completedTrades"), field("totalCrystals"), conflicts
             ),
@@ -1539,9 +1576,9 @@ async fn component_roll_claim(ctx: &Context, interaction: &ComponentInteraction,
     }
     let settings = collection::get_settings(&roll.guild_id);
     let user_id = interaction.user.id.get();
-    let outcome = collection::claim_character(&roll.guild_id, &user_id.to_string(), roll_id, &settings, collection::now_epoch());
+    let outcome = crate::storage::economy::purchase_character_offer(&roll.guild_id, &user_id.to_string(), roll_id, collection::now_epoch());
     match outcome {
-        ClaimOutcome::Claimed { character } => {
+        crate::storage::economy::CharacterPurchaseOutcome::Bought { character, .. } => {
             component_defer(ctx, interaction).await;
             let unlocked = collection::evaluate_achievements(&roll.guild_id, &user_id.to_string(), collection::now_epoch());
             let panel = build_roll_panel(ctx, &roll, &character, user_id, &settings, None).await;
@@ -1553,7 +1590,7 @@ async fn component_roll_claim(ctx: &Context, interaction: &ComponentInteraction,
             };
             component_update_panel(ctx, interaction, panel).await;
         }
-        ClaimOutcome::AlreadyOwned { owner_id } => {
+        crate::storage::economy::CharacterPurchaseOutcome::AlreadyOwned { owner_id } => {
             let panel = if owner_id == user_id.to_string() {
                 ui::warn("Masz już tę postać").text("Ta postać jest już w Twojej kolekcji.").footer()
             } else {
@@ -1561,27 +1598,36 @@ async fn component_roll_claim(ctx: &Context, interaction: &ComponentInteraction,
             };
             component_reply_panel(ctx, interaction, panel, true).await;
         }
-        ClaimOutcome::RollExpired => {
+        crate::storage::economy::CharacterPurchaseOutcome::Expired => {
             component_reply_panel(ctx, interaction, ui::warn("Losowanie wygasło").text("Użyj przycisku „Losuj ponownie”.").footer(), true).await;
         }
-        ClaimOutcome::RollAlreadyClaimed => {
+        crate::storage::economy::CharacterPurchaseOutcome::AlreadyClaimed => {
             component_reply_panel(ctx, interaction, ui::warn("Karta została już przejęta").footer(), true).await;
         }
-        ClaimOutcome::PriorityLocked { until } => {
+        crate::storage::economy::CharacterPurchaseOutcome::PriorityLocked { until } => {
             let panel = ui::warn("Karta jest jeszcze zarezerwowana")
                 .text(format!("Osoba losująca ma pierwszeństwo do <t:{until}:t>."))
                 .footer();
             component_reply_panel(ctx, interaction, panel, true).await;
         }
-        ClaimOutcome::RollerOnly => {
+        crate::storage::economy::CharacterPurchaseOutcome::RollerOnly => {
             component_reply_panel(ctx, interaction, ui::warn("Tylko autor losowania może przejąć tę kartę").footer(), true).await;
         }
-        ClaimOutcome::ClaimCooldown { next_at } => {
+        crate::storage::economy::CharacterPurchaseOutcome::LimitCooldown { next_at } => {
             let panel = ui::cooldown_panel((next_at - collection::now_epoch()).max(1) as u64)
                 .text(format!("Następne przejęcie dostępne <t:{next_at}:R>."));
             component_reply_panel(ctx, interaction, panel, true).await;
         }
-        ClaimOutcome::Blocked => {
+        crate::storage::economy::CharacterPurchaseOutcome::InsufficientFunds { balance, price, missing } => {
+            let panel = ui::warn("Brak środków na zakup")
+                .text(format!("Masz **{balance}** monet, cena to **{price}**. Brakuje **{missing}** monet.\n-# Zarabiaj przez aktywność, /daily, poziomy i osiągnięcia."))
+                .footer();
+            component_reply_panel(ctx, interaction, panel, true).await;
+        }
+        crate::storage::economy::CharacterPurchaseOutcome::Error(err) => {
+            component_reply_panel(ctx, interaction, ui::error("Nie udało się kupić postaci").text(err).footer(), true).await;
+        }
+        crate::storage::economy::CharacterPurchaseOutcome::Blocked => {
             component_reply_panel(ctx, interaction, ui::error("Brak dostępu").text("Jesteś zablokowany w systemie kolekcjonera.").footer(), true).await;
         }
     }
@@ -1687,7 +1733,7 @@ impl ButtonHandler for CollectionButton {
                     match collection::release_character(&guild_key, &user_id, character_id, &settings, collection::now_epoch()) {
                         Ok((name, reward)) => {
                             let panel = ui::success("Postać wypuszczona")
-                                .text(format!("**{name}** wróciła do puli.{}", if reward > 0 { format!(" Otrzymujesz **{reward}** kryształów.") } else { String::new() }))
+                                .text(format!("**{name}** wróciła do puli.{}", if reward > 0 { format!(" Otrzymujesz **{reward}** monet.") } else { String::new() }))
                                 .footer();
                             component_update_panel(ctx, interaction, panel).await;
                         }
@@ -1725,10 +1771,10 @@ impl ButtonHandler for CollectionButton {
                     let settings = collection::get_settings(&guild_key);
                     match collection::claim_daily_crystals(&guild_key, &interaction.user.id.get().to_string(), &settings, collection::now_epoch()) {
                         Ok(amount) => {
-                            let panel = ui::success("Dzienna nagroda odebrana").text(format!("Otrzymujesz **{amount}** kryształów.")).footer();
+                            let panel = ui::success("Dzienna nagroda odebrana").text(format!("Otrzymujesz **{amount}** monet.")).footer();
                             component_reply_panel(ctx, interaction, panel, true).await;
                         }
-                        Err(err) => component_reply_panel(ctx, interaction, ui::warn("Kryształy").text(err).footer(), true).await,
+                        Err(err) => component_reply_panel(ctx, interaction, ui::warn("Monety").text(err).footer(), true).await,
                     }
                 }
                 "wish_notify" => {

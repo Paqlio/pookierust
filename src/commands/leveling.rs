@@ -64,6 +64,23 @@ impl SlashCommand for RankingCommand {
                 "tydzien",
                 "Pokaż ranking XP z ostatniego tygodnia",
             ))
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommand,
+                    "majatki",
+                    "Pokaż ranking najbogatszych użytkowników",
+                )
+                .add_sub_option(
+                    CreateCommandOption::new(
+                        CommandOptionType::String,
+                        "okres",
+                        "Okres rankingu majątku",
+                    )
+                    .add_string_choice("Ogólny", "all")
+                    .add_string_choice("Tygodniowy", "weekly")
+                    .add_string_choice("Miesięczny", "monthly"),
+                ),
+            )
     }
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
@@ -72,6 +89,13 @@ impl SlashCommand for RankingCommand {
             match sub {
                 "top" => handle_top(ctx, command).await,
                 "tydzien" => crate::commands::weekly::handle_weekly(ctx, command).await,
+                "majatki" => {
+                    let Some(guild_id) = command.guild_id else { return };
+                    let period = crate::utils::interaction::string_option(command, "okres")
+                        .unwrap_or_else(|| "all".into());
+                    let panel = crate::commands::economy::rank_panel(&guild_id.get().to_string(), &period);
+                    reply_panel(ctx, command, panel, false).await;
+                }
                 _ => handle_rank(ctx, command).await,
             }
         })

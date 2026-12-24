@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pookie-chan — Economy Center</title>
+<script src="/theme-init.js"></script>
+<link rel="stylesheet" href="/assets/index-B3sCAsVz.css">
+<style>
+body{margin:0;font-family:"Plus Jakarta Sans",sans-serif;background:var(--base-100,#101119);color:var(--base-content,#f2f3f5)}
+.wrap{max-width:1240px;margin:0 auto;padding:26px 18px 60px}.top{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}.tab{border:1px solid var(--line,#343741);background:var(--base-200,#1b1d24);color:inherit;padding:8px 11px;border-radius:10px;cursor:pointer;font-size:12px}.tab.active{background:var(--primary,#ee266f);border-color:transparent;color:#fff}
+.panel{background:var(--base-200,#1b1d24);border:1px solid var(--line,#343741);border-radius:14px;padding:16px;margin-bottom:12px}.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}.stat b{display:block;font-size:22px;margin-top:4px}.muted{color:var(--muted,#949ba4);font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line,#2a2d37)}th{color:var(--muted,#949ba4)}
+input,select,textarea{width:100%;box-sizing:border-box;background:var(--base-300,#242733);color:inherit;border:1px solid var(--line,#343741);border-radius:8px;padding:8px 10px;font-size:12px}
+.form-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}label{display:block;font-size:11px;color:var(--muted,#949ba4);margin-bottom:4px}.btn{border:0;border-radius:10px;padding:9px 14px;font-weight:600;cursor:pointer;background:var(--primary,#ee266f);color:#fff;text-decoration:none;font-size:13px}
+.bar{height:8px;border-radius:6px;background:var(--primary,#ee266f)}
+</style></head>
+<body><div class="wrap">
+<div class="top"><div><div class="muted">Panel administracyjny</div><h1 style="margin:4px 0 0;font-size:25px;">Economy Center</h1></div><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="/anime-collection.html">Anime Collection</a><a class="btn" href="/">← Dashboard</a></div></div>
+<div class="tabs" id="tabs"></div><div id="status" class="muted" style="margin-bottom:10px">Ładowanie…</div><div id="content"></div>
+</div>
+<script>
+const tabs=[["overview","Overview"],["accounts","Accounts"],["transactions","Transactions"],["activity","Activity Rewards"],["daily","Daily Rewards"],["marketplace","Marketplace"],["products","Products"],["multipliers","Multipliers"],["config","Configuration"],["audit","Audit History"]];
+let guildId=new URLSearchParams(location.search).get("guild"),data=null,active="overview";
+const tabsEl=document.getElementById("tabs"),content=document.getElementById("content"),statusEl=document.getElementById("status");
+const api=(p,o)=>fetch(p,{credentials:"same-origin",...o}).then(async r=>{const b=await r.json().catch(()=>({}));if(!r.ok)throw new Error(b?.error?.message||`HTTP ${r.status}`);return b});
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const dt=t=>t?new Date(t*1000).toLocaleString("pl-PL"):"—";
+const table=(cols,rows)=>!rows.length?'<div class="muted">Brak danych.</div>':`<div style="overflow:auto"><table><thead><tr>${cols.map(c=>`<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+function money(v,st){return `${esc(v)} ${esc(st.currencyEmoji||"")} ${esc(st.currencyNamePlural||"monety")}`}
+function renderTabs(){tabsEl.innerHTML=tabs.map(([id,l])=>`<button class="tab ${active===id?"active":""}" data-t="${id}">${l}</button>`).join("");tabsEl.querySelectorAll("button").forEach(b=>b.onclick=()=>{active=b.dataset.t;renderTabs();render()})}
+function render(){if(!data)return;const s=data.stats||{},st=data.settings||{};
+if(active==="overview"){const maxSup=Math.max(1,s.totalSupply||1);content.innerHTML=`<div class="grid">${[["Łączna podaż",money(s.totalSupply,st)],["Wygenerowano dziś",money(s.generatedToday,st)],["Usunięto dziś",money(s.removedToday,st)],["Średnie saldo",Math.round(s.averageBalance||0)],["Mediana salda",s.medianBalance],["Aktywne konta",s.activeAccounts],["Transakcje",s.transactionCount],["Wartość rynku",money(s.marketValue||0,st)]].map(([l,v])=>`<div class="panel stat"><span class="muted">${l}</span><b>${esc(v)}</b></div>`).join("")}</div>
+<div class="panel"><b>Podaż pieniądza</b><div class="bar" style="width:100%;margin-top:8px"></div><div class="muted" style="margin-top:6px">Podaż: ${money(s.totalSupply,st)} • wykres oparty na rzeczywistym saldzie kont</div></div>
+<div class="panel"><b>Największe źródła pieniędzy</b>${table(["Typ","Kwota"],(data.topSources||[]).map(x=>[esc(x.kind),money(x.amount,st)]))}</div>
+<div class="panel"><b>Największe wydatki</b>${table(["Typ","Kwota"],(data.topSpending||[]).map(x=>[esc(x.kind),money(x.amount,st)]))}</div>`}
+else if(active==="accounts")content.innerHTML=`<div class="panel">${table(["Użytkownik","Gotówka","Bank","Zarezerwowane","Majątek","Zarobione","Wydane","Zamrożone"],(data.accounts||[]).map(a=>[`<@${esc(a.userId)}>`,money(a.cash,st),money(a.bank,st),money(a.reserved,st),money(a.netWorth,st),money(a.totalEarned,st),money(a.totalSpent,st),a.frozen?"tak":"nie"]))}</div>`;
+else if(active==="transactions")content.innerHTML=`<div class="panel">${table(["Czas","Użytkownik","Kwota","Typ","Przed","Po","Moduł","Powód"],(data.transactions||[]).map(t=>[dt(t.createdAt),`<@${esc(t.userId)}>`,money(t.amount,st),esc(t.kind),esc(t.before),esc(t.after),esc(t.module),esc(t.reason)]))}</div>`;
+else if(active==="activity")content.innerHTML=`<div class="panel"><b>Nagrody aktywności</b>${table(["Rodzaj","Dzień","Łącznie"],(data.activity||[]).map(a=>[esc(a.kind),esc(a.day),money(a.total,st)]))}</div><div class="panel"><b>Konfiguracja aktywności</b><div class="muted">Tekst: ${st.textMin}-${st.textMax}, cooldown ${st.textCooldownSeconds}s, limit dzienny ${st.textDailyCap}. Voice: ${st.voiceReward} za ${st.voiceIntervalMinutes} min, limit dzienny ${st.voiceDailyCap}.</div></div>`;
+else if(active==="daily")content.innerHTML=`<div class="panel"><b>Nagrody dzienne</b><div class="muted">Streaki: ${(st.dailyRewards||[]).join(" / ")}</div>${table(["Dzień","Odebrane","Średni streak"],(data.daily||[]).map(d=>[esc(d.day),esc(d.claims),Math.round(d.avgStreak*10)/10]))}</div>`;
+else if(active==="marketplace")content.innerHTML=`<div class="panel">${table(["ID","Sprzedawca","Postać","Rzadkość","Cena","Prowizja"],(data.marketplace||[]).map(m=>[`<code>${esc(m.id)}</code>`,`<@${esc(m.sellerId)}>`,esc(m.name),esc(m.rarity),money(m.price,st),money(m.fee,st)]))}</div>`;
+else if(active==="products")content.innerHTML=`<div class="panel">${table(["ID","Typ","Nazwa","Cena","Rzadkość","Dostępny"],(data.products||[]).map(p=>[`<code>${esc(p.id)}</code>`,esc(p.type),esc(p.name),money(p.price,st),esc(p.rarity),p.available?"tak":"nie"]))}</div>`;
+else if(active==="multipliers")content.innerHTML=`<div class="panel">${table(["Zakres","Cel","Mnożnik","Wygasa","Moduł","Powód"],(data.multipliers||[]).map(m=>[esc(m.scope),esc(m.target),esc(m.multiplier),dt(m.expiresAt),esc(m.module),esc(m.reason)]))}</div>`;
+else if(active==="audit")content.innerHTML=`<div class="panel">${table(["Data","Wykonawca","Akcja","Cel","Powód","Szczegóły"],(data.audit||[]).map(a=>[dt(a.createdAt),`<@${esc(a.actorId)}>`,esc(a.action),esc(a.target),esc(a.reason),esc(a.detail)]))}</div>`;
+else if(active==="config"){
+ content.innerHTML=`<div class="panel"><div class="form-grid" id="cfg"></div><div style="margin-top:14px"><button class="btn" id="save">Zapisz konfigurację</button></div></div>`;
+ const wrap=document.getElementById("cfg");
+ for(const [k,v] of Object.entries(st)){
+  const div=document.createElement("div");
+  if(typeof v==="boolean") div.innerHTML=`<label><input type="checkbox" id="f-${k}" ${v?"checked":""}> ${k}</label>`;
+  else if(Array.isArray(v)) div.innerHTML=`<label>${k}</label><input id="f-${k}" value="${esc(v.join(", "))}">`;
+  else div.innerHTML=`<label>${k}</label><input id="f-${k}" type="${typeof v==="number"?"number":"text"}" step="any" value="${esc(v)}">`;
+  wrap.appendChild(div);
+ }
+ document.getElementById("save").onclick=async()=>{const settings={...st};for(const [k,v] of Object.entries(st)){const el=document.getElementById("f-"+k);if(!el)continue;if(typeof v==="boolean")settings[k]=el.checked;else if(Array.isArray(v))settings[k]=el.value.split(",").map(x=>x.trim()).filter(Boolean);else if(typeof v==="number")settings[k]=Number(el.value);else settings[k]=el.value}try{await api(`/api/v1/guilds/${guildId}/economy`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({settings})});statusEl.textContent="Zapisano konfigurację ekonomii.";await load()}catch(e){statusEl.textContent="Błąd: "+e.message}};
+}
+}
+async function load(){try{if(!guildId){const g=await api("/api/v1/guilds");if(!g.length)throw new Error("Brak serwerów.");guildId=g[0].id}data=await api(`/api/v1/guilds/${guildId}/economy`);statusEl.textContent=`Załadowano ekonomię serwera ${guildId}.`;renderTabs();render()}catch(e){statusEl.textContent="Błąd: "+e.message}}
+load();
+</script></body></html>
