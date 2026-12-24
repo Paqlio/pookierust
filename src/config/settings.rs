@@ -743,9 +743,12 @@ impl Settings {
         } else if panel_port.is_some() {
             s.web_host = "0.0.0.0".into();
         }
+        let configured_port = s.web_port;
         if let Some(port) = env_non_blank("WEB_PORT").and_then(|value| parse_env_port(&value)) {
             s.web_port = port;
-        } else if let Some(port) = panel_port {
+        } else if let Some(port) = panel_port
+            && matches!(configured_port, 3028 | 8085)
+        {
             s.web_port = port;
         }
         let public_url_from_env = env_non_blank("WEB_PUBLIC_URL");
