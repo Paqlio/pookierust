@@ -31,14 +31,34 @@ report = "1512029556817662102"
 welcome = "1496571271599882372"
 # Kanał, na którym publikowany jest regulamin.
 rules = "1496571876837687462"
+# Tekstowy kanal powitan (opcjonalny).
+welcome-chat = "1490454250894004376"
+# Kanal wyboru rol (przycisk w karcie powitalnej).
+roles = "1496571876837687462"
+# Kanal przedstawiania sie (przycisk w karcie powitalnej).
+intro = "1568759378419515392"
 # Kanał głosowy pokazujący liczbę osób na serwerze (opcjonalny).
 voice-counter = "1568625172972568667"
+
+[discord.welcome]
+# Tresc powitania na czacie. Placeholdery: {user.mention}, {user.name}, {guild.name}, {member.count}.
+chat-message = "Hej {user.mention}! Milo, ze jestes z nami!"
+# Tresc sekcji intro karty powitalnej (Components V2).
+card-intro = "## Czesc, {user.mention}!\nCieszymy sie, ze dolaczasz do naszej spolecznosci.\nRozgosc sie i baw sie dobrze!"
+# Tresc sekcji "Zacznij od" karty powitalnej.
+card-start = "Dopiero do nas dolaczasz?\nZanim rozgoscisz sie w **Silly Kawiarence**, poznaj kilka podstawowych rzeczy!\n\n**Regulamin**\n-# Zapoznaj sie z zasadami naszej spolecznosci.\n\n**Personalizacja**\n-# Wybierz role, zainteresowania i kolor swojego nicku.\n\n**Przedstaw sie**\n-# Napisz kilka slow o sobie i poznaj innych!"
+# Format nazwy licznika czlonkow; placeholder {count}.
+counter-format = "Osoby: {count}"
 
 [discord.tickets]
 # Kategoria, w której tworzone są nowe kanały zgłoszeń.
 category = "1568626133363327067"
 # Rola obsługi widząca wszystkie zgłoszenia.
 support-role = "1388111975657111642"
+# Ile sekund trwa odliczanie przed usunięciem kanału zgłoszenia (1-120).
+close-countdown-seconds = 5
+# Maksymalna liczba wiadomości pobieranych do archiwum zgłoszenia (100-10000).
+max-archive-messages = 2000
 
 [discord.questions]
 # Kanał codziennego pytania dnia.
@@ -160,6 +180,12 @@ cache-duration-seconds = 300
 max-concurrent-renders = 2
 # Maksymalna liczba zadań w kolejce renderowania.
 max-queued-renders = 32
+
+[wrapped.interactive]
+# Maksymalna liczba aktywnych sesji interaktywnego panelu Wrapped (1-256).
+max-sessions = 32
+# Czas ważności sesji panelu Wrapped w sekundach (60-86400).
+session-ttl-seconds = 900
 
 [wrapped.privacy]
 # Czy można oglądać Wrapped innych użytkowników.

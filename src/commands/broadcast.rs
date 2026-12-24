@@ -2,7 +2,7 @@ use serde_json::Value;
 use serenity::all::{
     ButtonStyle, CommandInteraction, CommandOptionType, ComponentInteraction, Context,
     CreateActionRow, CreateButton, CreateCommand, CreateCommandOption, CreateComponent,
-    CreateInputText, CreateInteractionResponse, CreateLabel, CreateModal, CreateModalComponent,
+ CreateInputText, CreateLabel, CreateModal, CreateModalComponent,
     CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, EditMessage, GenericChannelId,
     Http, InputTextStyle, LabelComponent, MessageFlags, MessageId, ModalComponent, ModalInteraction,
     Permissions,
@@ -141,12 +141,7 @@ impl ButtonHandler for BroadcastEditButton {
                     input,
                 )),
             ]);
-            if let Err(err) = interaction
-                .create_response(&ctx.http, CreateInteractionResponse::Modal(modal))
-                .await
-            {
-                tracing::error!("[Broadcast] Nie udało się otworzyć modala: {err}");
-            }
+            crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
         })
     }
 }

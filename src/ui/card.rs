@@ -506,6 +506,34 @@ pub fn render_collection_card(
     )
 }
 
+fn parse_card_hex(value: &str, fallback: u32) -> u32 {
+    let trimmed = value.trim().trim_start_matches('#');
+    if trimmed.len() == 6 {
+        u32::from_str_radix(trimmed, 16).unwrap_or(fallback)
+    } else {
+        fallback
+    }
+}
+
+fn card_contrast_text(background: u32) -> Rgba<u8> {
+    let r = ((background >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((background >> 8) & 0xFF) as f32 / 255.0;
+    let b = (background & 0xFF) as f32 / 255.0;
+    let linear = |c: f32| {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    if luminance > 0.42 {
+        Rgba([16, 17, 25, 255])
+    } else {
+        Rgba([255, 255, 255, 255])
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_collection_card_framed(
     name: &str,
@@ -522,39 +550,118 @@ pub fn render_collection_card_framed(
     image: Option<&Arc<RgbaImage>>,
     frame: Option<[u8; 3]>,
 ) -> Vec<u8> {
-    const W: u32 = 1000;
-    const H: u32 = 600;
-    const PORTRAIT_X: i32 = 44;
-    const PORTRAIT_Y: i32 = 74;
-    const PORTRAIT_W: u32 = 336;
-    const PORTRAIT_H: u32 = 452;
-    const RIGHT_X: i32 = 420;
-    const RIGHT_W: u32 = 528;
+    let brand = super::brand_name();
+    render_collection_card_styled(
+        name,
+        native_name,
+        series,
+        rarity,
+        stars,
+        favourites,
+        value,
+        character_id,
+        status,
+        owner_name,
+        owner_avatar,
+        image,
+        frame,
+        &crate::storage::collection::CardStyle::default(),
+        &brand,
+    )
+}
 
-    let accent_hex = super::super::storage::collection::rarity_color(rarity);
+#[allow(clippy::too_many_arguments)]
+pub fn render_collection_card_styled(
+    name: &str,
+    native_name: &str,
+    series: &str,
+    rarity: &str,
+    stars: u8,
+    favourites: u64,
+    value: i64,
+    character_id: u64,
+    status: &str,
+    owner_name: Option<&str>,
+    owner_avatar: Option<&RgbaImage>,
+    image: Option<&Arc<RgbaImage>>,
+    frame: Option<[u8; 3]>,
+    style: &crate::storage::collection::CardStyle,
+    brand: &str,
+) -> Vec<u8> {
+    let style = style.sanitized();
+    let W = style.width.clamp(640, 2000);
+    let H = style.height.clamp(360, 1400);
+    let sx = W as f32 / 1000.0;
+    let sy = H as f32 / 600.0;
+    let s = sx.min(sy);
+    let xs = |v: f32| -> i32 { (v * sx).round() as i32 };
+    let ys = |v: f32| -> i32 { (v * sy).round() as i32 };
+    let fs = |v: f32| -> f32 { v * s * style.font_scale as f32 };
+    let u = |v: f32| -> u32 { (v * s).round().max(1.0) as u32 };
+
+    let default_accent = super::super::storage::collection::rarity_color(rarity);
+    let rarity_style = style.rarity(rarity);
+    let accent_hex = if !style.accent_color.trim().is_empty() {
+        parse_card_hex(&style.accent_color, default_accent)
+    } else {
+        parse_card_hex(&rarity_style.accent, default_accent)
+    };
+    let border_hex = if !rarity_style.border.trim().is_empty() {
+        parse_card_hex(&rarity_style.border, accent_hex)
+    } else if !style.border_color.trim().is_empty() {
+        parse_card_hex(&style.border_color, accent_hex)
+    } else {
+        accent_hex
+    };
+    let bg_default_top = 0x241A2B;
+    let bg_default_bottom = 0x16141D;
+    let bg_top = if !rarity_style.background_top.trim().is_empty() {
+        parse_card_hex(&rarity_style.background_top, bg_default_top)
+    } else {
+        parse_card_hex(&style.background_top, bg_default_top)
+    };
+    let bg_bottom = if !rarity_style.background_bottom.trim().is_empty() {
+        parse_card_hex(&rarity_style.background_bottom, bg_default_bottom)
+    } else {
+        parse_card_hex(&style.background_bottom, bg_default_bottom)
+    };
+    let surface_hex = parse_card_hex(&style.surface_color, 0x1E1F22);
+    let text_hex = parse_card_hex(&style.text_color, 0xFFFFFF);
+    let muted_hex = parse_card_hex(&style.muted_color, 0xC9CCD3);
+
     let rarity_name = super::super::storage::collection::rarity_label(rarity);
-    let pink = accent();
     let accent_color = rgba(accent_hex, 255);
-    let sub = rgba(0xC9CCD3, 255);
-    let white = Rgba([255, 255, 255, 255]);
-    let track = rgba(0x1E1F22, 255);
+    let border_color = rgba(border_hex, 255);
+    let pink = parse_card_hex(&style.accent_color, accent());
+    let sub = rgba(muted_hex, 255);
+    let white = rgba(text_hex, 255);
+    let track = rgba(surface_hex, 255);
+    let radius = u(style.corner_radius as f32);
 
     let mut img = RgbaImage::from_pixel(W, H, Rgba([0, 0, 0, 0]));
     fill_rounded_card(
         &mut img,
         W,
         H,
-        22,
-        0x241A2B,
-        0x16141D,
-        rgba(accent_hex, 115),
+        radius,
+        bg_top,
+        bg_bottom,
+        rgba(border_hex, 135),
     );
     if let Some([r, g, b]) = frame {
         let frame_color = Rgba([r, g, b, 255]);
+        let inset = u(7.0) as i32;
+        let inner_radius = radius.saturating_sub(u(6.0));
         for y in 0..H as i32 {
             for x in 0..W as i32 {
-                if rounded_contains(x, y, W as i32, H as i32, 22)
-                    && !rounded_contains(x + 7, y + 7, W as i32 - 14, H as i32 - 14, 16)
+                if rounded_contains(x, y, W as i32, H as i32, radius as i32)
+                    && !rounded_contains(
+                        x + inset,
+                        y + inset,
+                        W as i32 - inset * 2,
+                        H as i32 - inset * 2,
+                        inner_radius as i32,
+                    )
                     && let Some(pixel) = img.get_pixel_mut_checked(x as u32, y as u32)
                 {
                     *pixel = frame_color;
@@ -562,24 +669,76 @@ pub fn render_collection_card_framed(
             }
         }
     }
-    draw_paw(&mut img, 930.0, 528.0, 44.0);
-    draw_paw(&mut img, 966.0, 92.0, 28.0);
+    if style.show_branding {
+        draw_paw(&mut img, xs(930.0) as f32, ys(528.0) as f32, 44.0 * s);
+        draw_paw(&mut img, xs(966.0) as f32, ys(92.0) as f32, 28.0 * s);
+        let brand_text = clean_card_text(brand);
+        if !brand_text.is_empty() {
+            draw_text_baseline(
+                &mut img,
+                xs(46.0),
+                ys(52.0),
+                fs(15.0),
+                rgba(muted_hex, 190),
+                &trim_baseline(fs(15.0), &brand_text.to_uppercase(), u(300.0), true),
+                true,
+            );
+        }
+    }
+
+    // Dynamiczny layout: lewy lub prawy portret, konfigurowalna proporcja i wysokość.
+    let mut portrait_w = ((W as f32) * style.portrait_ratio as f32).round() as u32;
+    portrait_w = portrait_w.clamp(u(190.0), W.saturating_sub(u(360.0)).max(u(190.0)));
+    let mut portrait_h = ((portrait_w as f32) * 452.0 / 336.0).round() as u32;
+    let max_portrait_h = H.saturating_sub(u(130.0)).max(u(180.0));
+    if portrait_h > max_portrait_h {
+        let ratio = max_portrait_h as f32 / portrait_h as f32;
+        portrait_h = max_portrait_h;
+        portrait_w = ((portrait_w as f32) * ratio).round().max(u(140.0) as f32) as u32;
+    }
+    let portrait_left = style.layout != "portrait_right";
+    let portrait_x = if portrait_left {
+        xs(44.0)
+    } else {
+        (W as i32 - xs(44.0) - portrait_w as i32).max(xs(20.0))
+    };
+    let portrait_y = ys(74.0);
+    let (right_x, right_w) = if portrait_left {
+        let rx = portrait_x + portrait_w as i32 + xs(40.0);
+        (rx, (W as i32 - xs(44.0) - rx).max(u(230.0) as i32))
+    } else {
+        let rx = xs(44.0);
+        (rx, (portrait_x - xs(40.0) - rx).max(u(230.0) as i32))
+    };
+    let right_w_u = right_w as u32;
 
     fill_rounded(
         &mut img,
-        PORTRAIT_X - 9,
-        PORTRAIT_Y - 9,
-        PORTRAIT_W + 18,
-        PORTRAIT_H + 18,
-        30,
+        portrait_x - xs(9.0),
+        portrait_y - ys(9.0),
+        portrait_w + u(18.0),
+        portrait_h + u(18.0),
+        u(30.0),
         rgba(accent_hex, 48),
     );
     fill_rounded(
-        &mut img, PORTRAIT_X, PORTRAIT_Y, PORTRAIT_W, PORTRAIT_H, 24, track,
+        &mut img,
+        portrait_x,
+        portrait_y,
+        portrait_w,
+        portrait_h,
+        u(24.0),
+        track,
     );
     if let Some(image) = image {
         draw_rounded_cover(
-            &mut img, image, PORTRAIT_X, PORTRAIT_Y, PORTRAIT_W, PORTRAIT_H, 24,
+            &mut img,
+            image,
+            portrait_x,
+            portrait_y,
+            portrait_w,
+            portrait_h,
+            u(24.0),
         );
     } else {
         let letter = name
@@ -587,12 +746,13 @@ pub fn render_collection_card_framed(
             .next()
             .map(|ch| ch.to_uppercase().to_string())
             .unwrap_or_else(|| "?".to_string());
-        let width = text_width_baseline(132.0, &letter, true) as i32;
+        let letter_size = fs(132.0) * (portrait_w as f32 / u(336.0) as f32).min(1.4);
+        let width = text_width_baseline(letter_size, &letter, true) as i32;
         draw_text_baseline(
             &mut img,
-            PORTRAIT_X + (PORTRAIT_W as i32 - width) / 2,
-            PORTRAIT_Y + 262,
-            132.0,
+            portrait_x + (portrait_w as i32 - width) / 2,
+            portrait_y + (portrait_h as f32 * 0.58) as i32,
+            letter_size,
             sub,
             &letter,
             true,
@@ -600,154 +760,254 @@ pub fn render_collection_card_framed(
     }
     stroke_rounded_rect(
         &mut img,
-        PORTRAIT_X - 4,
-        PORTRAIT_Y - 4,
-        PORTRAIT_W + 8,
-        PORTRAIT_H + 8,
-        28,
-        7,
-        accent_color,
+        portrait_x - xs(4.0),
+        portrait_y - ys(4.0),
+        portrait_w + u(8.0),
+        portrait_h + u(8.0),
+        u(28.0),
+        u(7.0),
+        border_color,
     );
 
-    let rarity_pill_w = 154u32;
-    fill_rounded(&mut img, RIGHT_X, 76, rarity_pill_w, 36, 18, accent_color);
-    draw_centered_text(
-        &mut img,
-        RIGHT_X,
-        76,
-        rarity_pill_w as i32,
-        36,
-        17.0,
-        white,
-        &rarity_name.to_uppercase(),
-        true,
-    );
-    let star_text = if font_supports("★") {
-        "★".repeat(stars as usize)
-    } else {
-        "*".repeat(stars as usize)
-    };
-    draw_text_baseline(
-        &mut img,
-        RIGHT_X + rarity_pill_w as i32 + 14,
-        102,
-        24.0,
-        accent_color,
-        &star_text,
-        true,
-    );
-
-    let name_text = trim_baseline(56.0, name, RIGHT_W, true);
-    draw_text_baseline(&mut img, RIGHT_X, 190, 56.0, white, &name_text, true);
-    let subtitle = if !native_name.trim().is_empty() && font_supports(native_name.trim()) {
-        native_name.trim()
-    } else {
-        series
-    };
-    let subtitle_text = trim_baseline(25.0, subtitle, RIGHT_W, false);
-    draw_text_baseline(&mut img, RIGHT_X, 230, 25.0, sub, &subtitle_text, false);
-
-    let line_y = 260;
-    for x in RIGHT_X..(RIGHT_X + RIGHT_W as i32) {
-        composite_pixel(&mut img, x, line_y, rgba(0xFFFFFF, 40), 1.0);
-    }
-    draw_text_baseline(&mut img, RIGHT_X, 304, 18.0, rgba(pink, 255), "SERIA", true);
-    let series_text = trim_baseline(32.0, series, RIGHT_W, true);
-    draw_text_baseline(&mut img, RIGHT_X, 344, 32.0, white, &series_text, true);
-
-    draw_text_baseline(
-        &mut img,
-        RIGHT_X,
-        404,
-        22.0,
-        sub,
-        &format!("{} ulubionych na AniList", format_count(favourites)),
-        false,
-    );
-    draw_text_baseline(
-        &mut img,
-        RIGHT_X,
-        440,
-        22.0,
-        sub,
-        &format!(
-            "Wartość kolekcjonerska: {} kryształów",
-            format_count(value.max(0) as u64)
-        ),
-        false,
-    );
-    fill_rounded(&mut img, RIGHT_X, 466, 150, 32, 16, rgba(accent_hex, 42));
-    draw_centered_text(
-        &mut img,
-        RIGHT_X,
-        466,
-        150,
-        32,
-        16.0,
-        sub,
-        &format!("#{character_id}"),
-        true,
-    );
-    fill_rounded(
-        &mut img,
-        RIGHT_X + 162,
-        466,
-        210,
-        32,
-        16,
-        rgba(0xFFFFFF, 18),
-    );
-    draw_centered_text(
-        &mut img,
-        RIGHT_X + 162,
-        466,
-        210,
-        32,
-        15.0,
-        sub,
-        &trim_baseline(15.0, status, 190, true),
-        true,
-    );
-
-    if let Some(owner) = owner_name {
+    let header_shown = style.show_rarity || style.show_stars;
+    let header_y = ys(76.0);
+    if style.show_rarity {
+        let rarity_pill_w = u(154.0);
         fill_rounded(
             &mut img,
-            RIGHT_X,
-            510,
-            RIGHT_W + 34,
-            50,
-            16,
-            rgba(0x111018, 150),
+            right_x,
+            header_y,
+            rarity_pill_w,
+            u(36.0),
+            u(18.0),
+            accent_color,
         );
-        let mut text_x = RIGHT_X + 16;
-        if let Some(avatar) = owner_avatar {
-            draw_avatar_masked(&mut img, avatar, RIGHT_X + 10, 519, 32);
-            text_x = RIGHT_X + 52;
-        }
-        draw_text_baseline(
+        draw_centered_text(
             &mut img,
-            text_x,
-            542,
-            19.0,
-            sub,
-            &trim_baseline(
-                19.0,
-                &format!("Właściciel: {}", clean_card_text(owner)),
-                RIGHT_W - 34,
-                true,
-            ),
+            right_x,
+            header_y,
+            rarity_pill_w as i32,
+            u(36.0) as i32,
+            fs(17.0),
+            card_contrast_text(accent_hex),
+            &rarity_name.to_uppercase(),
             true,
         );
-    } else {
+    }
+    if style.show_stars {
+        let star_text = if font_supports("★") {
+            "★".repeat(stars as usize)
+        } else {
+            "*".repeat(stars as usize)
+        };
+        let star_x = if style.show_rarity {
+            right_x + u(154.0) as i32 + xs(14.0)
+        } else {
+            right_x
+        };
         draw_text_baseline(
             &mut img,
-            RIGHT_X,
-            556,
-            18.0,
-            rgba(0xC9CCD3, 175),
-            "Postać dostępna do przejęcia",
+            star_x,
+            ys(102.0),
+            fs(24.0),
+            accent_color,
+            &star_text,
+            true,
+        );
+    }
+
+    let name_base = if header_shown { ys(190.0) } else { ys(150.0) };
+    let name_size = fs(56.0) * style.title_scale as f32;
+    let name_text = trim_baseline(name_size, name, right_w_u, true);
+    draw_text_baseline(
+        &mut img, right_x, name_base, name_size, white, &name_text, true,
+    );
+    let native_trimmed = native_name.trim();
+    let subtitle =
+        if style.show_native_name && !native_trimmed.is_empty() && font_supports(native_trimmed) {
+            native_trimmed
+        } else if style.show_series {
+            series
+        } else {
+            ""
+        };
+    let subtitle_base = name_base + ys(40.0);
+    if !subtitle.is_empty() {
+        let subtitle_size = fs(25.0) * style.body_scale as f32;
+        let subtitle_text = trim_baseline(subtitle_size, subtitle, right_w_u, false);
+        draw_text_baseline(
+            &mut img,
+            right_x,
+            subtitle_base,
+            subtitle_size,
+            sub,
+            &subtitle_text,
             false,
         );
+    }
+
+    let line_y = subtitle_base + ys(30.0);
+    for x in right_x..(right_x + right_w) {
+        composite_pixel(&mut img, x, line_y, rgba(0xFFFFFF, 40), 1.0);
+    }
+
+    if style.show_series {
+        draw_text_baseline(
+            &mut img,
+            right_x,
+            line_y + ys(44.0),
+            fs(18.0),
+            rgba(pink, 255),
+            "SERIA",
+            true,
+        );
+        let series_text = trim_baseline(fs(32.0), series, right_w_u, true);
+        draw_text_baseline(
+            &mut img,
+            right_x,
+            line_y + ys(84.0),
+            fs(32.0),
+            white,
+            &series_text,
+            true,
+        );
+    }
+
+    let mut baseline_y = if style.show_series {
+        line_y + ys(144.0)
+    } else {
+        line_y + ys(44.0)
+    };
+    let body_size = fs(22.0) * style.body_scale as f32;
+    if style.show_favourites {
+        draw_text_baseline(
+            &mut img,
+            right_x,
+            baseline_y,
+            body_size,
+            sub,
+            &format!("{} ulubionych na AniList", format_count(favourites)),
+            false,
+        );
+        baseline_y += ys(36.0);
+    }
+    if style.show_value {
+        draw_text_baseline(
+            &mut img,
+            right_x,
+            baseline_y,
+            body_size,
+            sub,
+            &format!(
+                "Wartość kolekcjonerska: {} kryształów",
+                format_count(value.max(0) as u64)
+            ),
+            false,
+        );
+        baseline_y += ys(26.0);
+    }
+
+    let chip_y = baseline_y;
+    let mut chip_x = right_x;
+    if style.show_id {
+        let chip_w = u(150.0);
+        fill_rounded(
+            &mut img,
+            chip_x,
+            chip_y,
+            chip_w,
+            u(32.0),
+            u(16.0),
+            rgba(accent_hex, 42),
+        );
+        draw_centered_text(
+            &mut img,
+            chip_x,
+            chip_y,
+            chip_w as i32,
+            u(32.0) as i32,
+            fs(16.0),
+            sub,
+            &format!("#{character_id}"),
+            true,
+        );
+        chip_x += chip_w as i32 + xs(12.0);
+    }
+    if style.show_status {
+        let status_w = u(210.0).min((right_x + right_w - chip_x).max(u(120.0) as i32) as u32);
+        fill_rounded(
+            &mut img,
+            chip_x,
+            chip_y,
+            status_w,
+            u(32.0),
+            u(16.0),
+            rgba(0xFFFFFF, 18),
+        );
+        draw_centered_text(
+            &mut img,
+            chip_x,
+            chip_y,
+            status_w as i32,
+            u(32.0) as i32,
+            fs(15.0),
+            sub,
+            &trim_baseline(fs(15.0), status, status_w.saturating_sub(u(20.0)), true),
+            true,
+        );
+    }
+
+    if style.show_owner {
+        let owner_top = (chip_y + u(32.0) as i32 + ys(12.0))
+            .max(ys(500.0))
+            .min((H as i32 - u(72.0) as i32).max(0));
+        if let Some(owner) = owner_name {
+            fill_rounded(
+                &mut img,
+                right_x,
+                owner_top,
+                right_w_u,
+                u(50.0),
+                u(16.0),
+                rgba(bg_bottom, 175),
+            );
+            let mut text_x = right_x + xs(16.0);
+            if let Some(avatar) = owner_avatar {
+                let diameter = u(32.0);
+                draw_avatar_masked(
+                    &mut img,
+                    avatar,
+                    right_x + xs(10.0),
+                    owner_top + u(9.0) as i32,
+                    diameter,
+                );
+                text_x = right_x + xs(52.0);
+            }
+            draw_text_baseline(
+                &mut img,
+                text_x,
+                owner_top + u(32.0) as i32,
+                fs(19.0) * style.body_scale as f32,
+                sub,
+                &trim_baseline(
+                    fs(19.0) * style.body_scale as f32,
+                    &format!("Właściciel: {}", clean_card_text(owner)),
+                    right_w_u.saturating_sub(u(60.0)),
+                    true,
+                ),
+                true,
+            );
+        } else {
+            draw_text_baseline(
+                &mut img,
+                right_x,
+                owner_top + u(30.0) as i32,
+                fs(18.0) * style.body_scale as f32,
+                rgba(muted_hex, 175),
+                "Postać dostępna do przejęcia",
+                false,
+            );
+        }
     }
     encode_png(&img)
 }

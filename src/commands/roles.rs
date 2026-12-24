@@ -1,8 +1,8 @@
 use serenity::all::{
     CommandInteraction, ComponentInteraction, ComponentInteractionDataKind, Context, CreateActionRow,
-    CreateCommand, CreateComponent, CreateInteractionResponse, CreateInteractionResponseMessage,
-    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, EditAttachments,
-    EditInteractionResponse, GenericChannelId, GuildId, MessageFlags, ReactionType, Role, RoleId,
+ CreateCommand, 
+ CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, 
+ GenericChannelId, GuildId, ReactionType, Role, RoleId,
 };
 
 use crate::core::{BoxFuture, SelectHandler, SelectRegistration, SlashCommand};
@@ -361,22 +361,7 @@ fn find_role(roles: &[Role], guild_id: GuildId, value: &str) -> Option<RoleId> {
 }
 
 async fn edit_select_response(ctx: &Context, interaction: &ComponentInteraction, panel: Panel) {
-    let mut panel = panel;
-    let files = panel.take_files();
-    let container = panel.into_container();
-    let mut edit = EditInteractionResponse::new()
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(vec![CreateComponent::Container(container)]);
-    if !files.is_empty() {
-        let mut attachments = EditAttachments::new();
-        for file in files {
-            attachments = attachments.add(file);
-        }
-        edit = edit.attachments(attachments);
-    }
-    if let Err(err) = interaction.edit_response(&ctx.http, edit).await {
-        tracing::error!("[Roles] Blad edycji odpowiedzi: {err}");
-    }
+    crate::utils::interaction::component_update_panel(ctx, interaction, panel).await;
 }
 
 struct RolesSelect;
@@ -408,16 +393,8 @@ impl SelectHandler for RolesSelect {
                 _ => return,
             };
 
-            let result = interaction
-                .create_response(
-                    &ctx.http,
-                    CreateInteractionResponse::Defer(
-                        CreateInteractionResponseMessage::new().ephemeral(true),
-                    ),
-                )
-                .await;
-            crate::utils::interaction::record_response(result.is_ok());
-            if result.is_err() {
+            crate::utils::interaction::component_defer_message(ctx, interaction, true).await;
+            if !crate::utils::responder::is_acknowledged(interaction.id.get()) {
                 return;
             }
 

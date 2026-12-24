@@ -36,6 +36,9 @@ pub struct AppState {
     pub temp_voice: JsonData<Vec<i64>>,
     pub invites: JsonData<InviteStored>,
     pub custom_commands: JsonData<CustomCommandState>,
+    pub command_config: JsonData<Value>,
+    pub module_config: JsonData<Value>,
+    pub message_templates: JsonData<Value>,
     pub automod: JsonData<AutoModState>,
     pub workflows: JsonData<WorkflowState>,
     pub server_backups: JsonData<BackupState>,
@@ -109,6 +112,9 @@ impl AppState {
         self.temp_voice.save();
         self.invites.save();
         self.custom_commands.save();
+        self.command_config.save();
+        self.module_config.save();
+        self.message_templates.save();
         self.automod.save();
         self.workflows.save();
         self.server_backups.save();
@@ -178,6 +184,9 @@ fn build_state(data_dir: PathBuf) -> AppState {
         temp_voice: JsonData::new(data_dir.join("temp-voice.json")),
         invites: JsonData::new(data_dir.join("invites.json")),
         custom_commands: JsonData::new(data_dir.join("custom-commands.json")),
+        command_config: JsonData::new(data_dir.join("command-config.json")),
+        module_config: JsonData::new(data_dir.join("module-config.json")),
+        message_templates: JsonData::new(data_dir.join("message-templates.json")),
         automod: JsonData::new(data_dir.join("automod.json")),
         workflows: JsonData::new(data_dir.join("workflows.json")),
         server_backups: JsonData::new(data_dir.join("web-server-backups.json")),
@@ -212,6 +221,9 @@ fn build_state(data_dir: PathBuf) -> AppState {
     state.temp_voice.load();
     state.invites.load();
     state.custom_commands.load();
+    state.command_config.load();
+    state.module_config.load();
+    state.message_templates.load();
     state.automod.load();
     state.workflows.load();
     state.server_backups.load();

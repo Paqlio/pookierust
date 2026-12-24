@@ -11,10 +11,7 @@ pub use panel::{
     timestamp, trim, trim_utf16,
 };
 
-use serenity::all::{
-    Colour, CreateComponent, CreateInteractionResponse, CreateInteractionResponseMessage,
-    EditAttachments, EditInteractionResponse, MessageFlags,
-};
+use serenity::all::Colour;
 
 use crate::config::{Settings, brand_display_name};
 
@@ -129,23 +126,7 @@ pub async fn send_panel(
     panel: Panel,
     ephemeral: bool,
 ) {
-    let mut panel = panel;
-    let files = panel.take_files();
-    let container = panel.into_container();
-    let mut message = CreateInteractionResponseMessage::new()
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(vec![CreateComponent::Container(container)])
-        .ephemeral(ephemeral);
-    if !files.is_empty() {
-        message = message.files(files);
-    }
-    let result = command
-        .create_response(&ctx.http, CreateInteractionResponse::Message(message))
-        .await;
-    crate::utils::interaction::record_response(result.is_ok());
-    if let Err(err) = result {
-        tracing::error!("[Interaction] Blad odpowiedzi: {err}");
-    }
+    crate::utils::interaction::reply_panel(ctx, command, panel, ephemeral).await;
 }
 
 pub async fn edit_panel(
@@ -153,20 +134,5 @@ pub async fn edit_panel(
     command: &serenity::all::CommandInteraction,
     panel: Panel,
 ) {
-    let mut panel = panel;
-    let files = panel.take_files();
-    let container = panel.into_container();
-    let mut edit = EditInteractionResponse::new()
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(vec![CreateComponent::Container(container)]);
-    if !files.is_empty() {
-        let mut attachments = EditAttachments::new();
-        for file in files {
-            attachments = attachments.add(file);
-        }
-        edit = edit.attachments(attachments);
-    }
-    if let Err(err) = command.edit_response(&ctx.http, edit).await {
-        tracing::error!("[Interaction] Blad edycji odpowiedzi: {err}");
-    }
+    crate::utils::interaction::edit_panel(ctx, command, panel).await;
 }

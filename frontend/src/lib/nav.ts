@@ -78,8 +78,10 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     id: 'system', label: 'System',
     items: [
+      { id: 'commands', label: 'Commands', path: '/commands', icon: Terminal, permission: 'commands.manage', description: 'Rejestr komend: dostepnosc, cooldowny, role, kanaly, statystyki i synchronizacja.' },
       { id: 'modules', label: 'Modules', path: '/modules', icon: Boxes, permission: 'diagnostics.view', description: 'Menedżer modułów, statusy i zależności.' },
       { id: 'config', label: 'Configuration', path: '/config', icon: Settings, permission: 'config.view', description: 'Konfiguracja modułów, wyszukiwarka ustawień i historia wersji.' },
+      { id: 'templates', label: 'Message Templates', path: '/templates', icon: MessageSquare, permission: 'config.view', description: 'Szablony wiadomości bota: placeholdery, podgląd na żywo i historia wersji.', keywords: ['szablony', 'templates', 'wiadomosci', 'powitania'] },
       { id: 'diagnostics', label: 'Diagnostics', path: '/diagnostics', icon: Stethoscope, permission: 'system.view', description: 'Rzeczywiste metryki procesu, hosta, bazy i połączeń.' },
       { id: 'developer', label: 'Developer Console', path: '/developer', icon: Bug, permission: 'system.view', description: 'Logi aplikacji, grupowanie błędów i diagnostyka.' },
       { id: 'permissions', label: 'Permissions', path: '/permissions', icon: ShieldCheck, permission: 'permissions.view', description: 'Efektywne uprawnienia i dostęp do dashboardu.' },

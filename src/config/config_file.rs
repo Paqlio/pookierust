@@ -104,7 +104,7 @@ impl ConfigFile {
     }
 
     pub fn load(&self) {
-        let value = fs::read_to_string(&self.path)
+        let mut value = fs::read_to_string(&self.path)
             .ok()
             .and_then(|text| parse_toml(&text))
             .unwrap_or_else(|| {
@@ -116,6 +116,12 @@ impl ConfigFile {
                 }
                 default_root()
             });
+        // Uzupelnij brakujace klucze z szablonu domyslnego, zachowujac wartosci uzytkownika.
+        let mut merged = default_root();
+        if value.is_object() {
+            merge_into(&mut merged, &value);
+        }
+        value = merged;
         if let Ok(mut root) = self.root.write() {
             *root = value;
         }
@@ -510,6 +516,7 @@ fn render_config(root: &Value) -> String {
         )],
         &[
             "channels",
+            "welcome",
             "tickets",
             "questions",
             "leveling",
@@ -533,9 +540,37 @@ fn render_config(root: &Value) -> String {
             ("report", "Kanał raportów (opcjonalny)."),
             ("welcome", "Kanał powitań z kartą powitalną PNG."),
             ("rules", "Kanał, na którym publikowany jest regulamin."),
+            ("welcome-chat", "Tekstowy kanal powitan (opcjonalny)."),
+            ("roles", "Kanal wyboru rol (przycisk w karcie powitalnej)."),
+            (
+                "intro",
+                "Kanal przedstawiania sie (przycisk w karcie powitalnej).",
+            ),
             (
                 "voice-counter",
                 "Kanał głosowy pokazujący liczbę osób na serwerze (opcjonalny).",
+            ),
+        ],
+        &[],
+    );
+    emit_section(
+        &mut out,
+        root,
+        &["discord", "welcome"],
+        "Powitania i karta powitalna",
+        &[
+            (
+                "chat-message",
+                "Tresc powitania na czacie. Placeholdery: {user.mention}, {user.name}, {guild.name}, {member.count}.",
+            ),
+            (
+                "card-intro",
+                "Tresc sekcji intro karty powitalnej (Components V2).",
+            ),
+            ("card-start", "Tresc sekcji 'Zacznij od' karty powitalnej."),
+            (
+                "counter-format",
+                "Format nazwy licznika czlonkow; placeholder {count}.",
             ),
         ],
         &[],
@@ -551,6 +586,14 @@ fn render_config(root: &Value) -> String {
                 "Kategoria, w której tworzone są nowe kanały zgłoszeń.",
             ),
             ("support-role", "Rola obsługi widząca wszystkie zgłoszenia."),
+            (
+                "close-countdown-seconds",
+                "Ile sekund trwa odliczanie przed usunięciem kanału zgłoszenia (1-120).",
+            ),
+            (
+                "max-archive-messages",
+                "Maksymalna liczba wiadomości pobieranych do archiwum (100-10000).",
+            ),
         ],
         &[],
     );
@@ -704,6 +747,7 @@ fn render_config(root: &Value) -> String {
             "tracking",
             "storage",
             "rendering",
+            "interactive",
             "privacy",
         ],
     );
@@ -802,6 +846,23 @@ fn render_config(root: &Value) -> String {
             (
                 "max-queued-renders",
                 "Maksymalna liczba zadań w kolejce renderowania.",
+            ),
+        ],
+        &[],
+    );
+    emit_section(
+        &mut out,
+        root,
+        &["wrapped", "interactive"],
+        "Interaktywny panel Wrapped",
+        &[
+            (
+                "max-sessions",
+                "Maksymalna liczba aktywnych sesji panelu Wrapped (1-256).",
+            ),
+            (
+                "session-ttl-seconds",
+                "Czas ważności sesji panelu Wrapped w sekundach (60-86400).",
             ),
         ],
         &[],

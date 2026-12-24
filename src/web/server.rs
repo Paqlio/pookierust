@@ -1028,7 +1028,7 @@ async fn dispatch(
                 }
             }
             "activity" => guild_activity(&ctx, &query),
-            "commands" => commands_resource(&ctx, &method, &query),
+            "commands" => commands_resource(&ctx, rest, &method, &query, &body).await,
             "collection" => collection_api(&ctx, rest, &method, &body).await,
             "economy" => economy_api(&ctx, &method, &body).await,
             "progression" => progression_api(&ctx, rest, &method, &query, &body).await,
@@ -1073,6 +1073,7 @@ async fn dispatch(
             "tempvoice" => tempvoice_resource(&ctx, &method, &query, &body).await,
             "questions" => questions_resource(&ctx, rest, &method, &query, &body).await,
             "config" => config_resource(&ctx, rest, &method, &query, &body).await,
+            "templates" => templates_resource(&ctx, rest, &method, &query, &body),
             "messages" => messages_resource(&ctx, &method, &query, &body).await,
             _ => error(StatusCode::NOT_FOUND, "not_found", "Nie znaleziono endpointu."),
         };
@@ -1291,7 +1292,44 @@ async fn system_health(session: &Session) -> Response {
         "unhealthy"
     };
     let memory_status = "healthy";
-    let scheduler_status = "healthy";
+    let scheduler_list = crate::systems::scheduler::list();
+    let scheduler_items = scheduler_list
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let scheduler_errors = scheduler_items
+        .iter()
+        .filter(|item| item.get("lastStatus").and_then(Value::as_str) == Some("error"))
+        .count();
+    let scheduler_status = if scheduler_errors > 0 { "degraded" } else { "healthy" };
+    let scheduler_health: Vec<Value> = scheduler_items
+        .iter()
+        .map(|item| {
+            let running = item.get("running").and_then(Value::as_bool).unwrap_or(false);
+            let status = item.get("lastStatus").and_then(Value::as_str).unwrap_or("idle");
+            let duration = item
+                .get("lastDurationMs")
+                .and_then(Value::as_u64)
+                .map(|ms| format!("{ms} ms"))
+                .unwrap_or_else(|| "brak przebiegu".to_string());
+            let error = item.get("lastError").and_then(Value::as_str).unwrap_or("");
+            let detail = if error.is_empty() {
+                format!("Status: {status} • czas: {duration}")
+            } else {
+                format!("Status: {status} • czas: {duration} • błąd: {error}")
+            };
+            json!({
+                "id": item.get("id").cloned().unwrap_or(Value::Null),
+                "name": item.get("name").cloned().unwrap_or(Value::Null),
+                "module": item.get("module").cloned().unwrap_or(Value::Null),
+                "active": running || status != "error",
+                "lastStatus": status,
+                "lastRunAt": item.get("lastRunAt").cloned().unwrap_or(Value::Null),
+                "detail": detail,
+            })
+        })
+        .collect();
     let schema_status = if schema_valid { "healthy" } else { "unhealthy" };
     let api_status = "healthy";
     let overall = if [discord_status, storage_status, memory_status, scheduler_status, schema_status, api_status].contains(&"unhealthy")
@@ -1343,12 +1381,7 @@ async fn system_health(session: &Session) -> Response {
         "files": files,
         "modules": modules,
         "inactiveModules": inactive_modules,
-        "schedulers": [
-            { "name": "Pytanie dnia", "active": crate::module_manager().status().get("pytanie dnia").copied().unwrap_or(false), "detail": "Moduł pytań dnia." },
-            { "name": "Zapis danych", "active": true, "detail": "Zapis okresowy aktywny." },
-            { "name": "Zadania w tle", "active": true, "detail": format!("Aktywne: {} / historia: {}", stores::job_running(), stores::job_total()) },
-            { "name": "Analityka", "active": true, "detail": "Kolektor zdarzeń działa." },
-        ],
+        "schedulers": scheduler_health,
         "automationActive": modules_status.len() - inactive_modules,
         "automationTotal": modules_status.len(),
         "discordStatus": discord_status,
@@ -2167,7 +2200,61 @@ fn flatten_default_config() -> Map<String, Value> {
     out
 }
 
-fn schema_entries_for_values(module: &str, target: &str, current: &Value, default: &Value, changed_only: bool) -> Vec<Value> {
+fn config_restart_required(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    lower == "web.host"
+        || lower == "web.port"
+        || lower == "web.public-url"
+        || lower.starts_with("web.oauth")
+        || lower.starts_with("web.auth")
+        || lower == "bot.token"
+}
+
+fn config_excluded_reason(key: &str) -> Option<&'static str> {
+    let lower = key.to_lowercase();
+    if lower.contains("token") || lower.contains("secret") || lower.contains("password") {
+        return Some("Sekret / token — edycja poza panelem (zmienna środowiskowa lub plik konfiguracyjny)");
+    }
+    if lower.starts_with("web.oauth") || lower.starts_with("web.auth") {
+        return Some("Konfiguracja uwierzytelniania/OAuth2 wymaga restartu i jest zarządzana poza panelem");
+    }
+    None
+}
+
+fn config_bounds(key: &str, value: &Value) -> Option<(Option<i64>, Option<i64>)> {
+    let lower = key.to_lowercase();
+    let last = lower.rsplit('.').next().unwrap_or(&lower);
+    if last == "port" {
+        return Some((Some(1), Some(65535)));
+    }
+    if last == "hour" {
+        return Some((Some(0), Some(23)));
+    }
+    if last == "minute" {
+        return Some((Some(0), Some(59)));
+    }
+    if last == "day" {
+        return Some((Some(1), Some(31)));
+    }
+    if last.contains("percent") {
+        return Some((Some(0), Some(100)));
+    }
+    if matches!(value, Value::Number(_)) {
+        if last.contains("x-min-members") || last.contains("min-members") {
+            return Some((Some(1), Some(1000)));
+        }
+        if last.contains("xp") || last.contains("reward") || last.contains("limit") || last.contains("cap") {
+            return Some((Some(0), None));
+        }
+        if last.contains("cooldown") || last.contains("interval") || last.contains("retention") || last.contains("duration") || last.contains("seconds") || last.contains("days") || last.contains("hours") || last.contains("minutes") {
+            return Some((Some(0), Some(31_536_000)));
+        }
+        return Some((None, None));
+    }
+    None
+}
+
+pub(crate) fn schema_entries_for_values(module: &str, target: &str, current: &Value, default: &Value, changed_only: bool) -> Vec<Value> {
     let mut current_flat = Map::new();
     let mut default_flat = Map::new();
     flatten_config(current, "", &mut current_flat);
@@ -2186,19 +2273,40 @@ fn schema_entries_for_values(module: &str, target: &str, current: &Value, defaul
         let description = describe_config_key(&key_module, &key, &label);
         let lower = key.to_lowercase();
         let immutable = lower.contains("token") || lower.contains("secret") || lower.contains("password") || lower.starts_with("web.oauth") || lower.starts_with("web.auth");
+        let excluded_reason = if target == "config" {
+            config_excluded_reason(&key)
+        } else {
+            None
+        };
+        let editable = !immutable && (target != "config" || editable_config_key(&key)) && excluded_reason.is_none();
+        let restart_required = target == "config" && config_restart_required(&key);
+        let bounds = config_bounds(&key, &current_value);
+        let redacted = target == "config" && !editable && excluded_reason.is_some();
+        let displayed_current = if redacted {
+            Value::String("***".into())
+        } else {
+            current_value
+        };
         let mut entry = json!({
             "id": format!("{target}:{key}"),
             "key": key,
             "module": key_module,
+            "category": key.split('.').next().unwrap_or(&key_module),
             "target": target,
             "label": label,
             "description": description,
             "type": schema_type,
-            "current": current_value,
+            "current": displayed_current,
             "default": default_value,
             "changed": changed,
-            "editable": !immutable && target != "config" || (target == "config" && editable_config_key(&key)),
+            "editable": editable,
             "immutable": immutable,
+            "redacted": redacted,
+            "excludedReason": excluded_reason,
+            "restartRequired": restart_required,
+            "requiresDiscordSync": false,
+            "min": bounds.and_then(|(min, _)| min),
+            "max": bounds.and_then(|(_, max)| max),
             "requires": [],
         });
         if lower.ends_with("auth-mode") || lower.ends_with("log-level") || lower.ends_with("deploy-env") || lower.ends_with("reset-timezone") || lower.ends_with("timezone") {
@@ -2215,8 +2323,126 @@ fn schema_entries_for_values(module: &str, target: &str, current: &Value, defaul
     items
 }
 
-fn config_schema_entries(guild_id: &str) -> Vec<Value> {
-    let current = config_settings_value();
+pub(crate) fn config_coverage_report(guild_id: &str) -> Value {
+    let items = config_schema_entries(guild_id);
+    let mut modules: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+    let mut excluded = Vec::new();
+    let mut missing_defaults = 0usize;
+    let mut requires_restart = 0usize;
+    let mut editable = 0usize;
+    let mut available = 0usize;
+    let mut changed = 0usize;
+    let mut total = 0usize;
+    for item in &items {
+        total += 1;
+        let module = item.get("module").and_then(Value::as_str).unwrap_or("config").to_string();
+        let key = item.get("key").and_then(Value::as_str).unwrap_or("").to_string();
+        let is_editable = item.get("editable").and_then(Value::as_bool).unwrap_or(false);
+        let restart = item.get("restartRequired").and_then(Value::as_bool).unwrap_or(false);
+        let is_changed = item.get("changed").and_then(Value::as_bool).unwrap_or(false);
+        let missing_default = item.get("default").is_none_or(Value::is_null);
+        if is_editable { editable += 1; }
+        available += 1;
+        if restart { requires_restart += 1; }
+        if is_changed { changed += 1; }
+        if missing_default { missing_defaults += 1; }
+        if let Some(reason) = item.get("excludedReason").and_then(Value::as_str) {
+            excluded.push(json!({
+                "key": key,
+                "module": module.clone(),
+                "target": item.get("target").cloned().unwrap_or(Value::Null),
+                "reason": reason,
+                "requiresRestart": restart,
+            }));
+        }
+        let entry = modules.entry(module.clone()).or_insert_with(|| json!({
+            "module": "",
+            "registered": 0,
+            "availableInDashboard": 0,
+            "editable": 0,
+            "requiresRestart": 0,
+            "excluded": 0,
+            "withoutUi": 0,
+            "invalid": 0,
+            "missingDefaults": 0,
+            "changed": 0,
+            "validationIssues": [],
+        }));
+        if let Some(map) = entry.as_object_mut() {
+            let bump = |map: &mut Map<String, Value>, field: &str, amount: i64| {
+                let current = map.get(field).and_then(Value::as_i64).unwrap_or(0) + amount;
+                map.insert(field.to_string(), json!(current));
+            };
+            map.insert("module".into(), json!(module));
+            bump(map, "registered", 1);
+            bump(map, "availableInDashboard", 1);
+            if is_editable { bump(map, "editable", 1); }
+            if restart { bump(map, "requiresRestart", 1); }
+            if item.get("excludedReason").is_some_and(|reason| !reason.is_null()) { bump(map, "excluded", 1); }
+            if missing_default { bump(map, "missingDefaults", 1); }
+            if is_changed { bump(map, "changed", 1); }
+        }
+    }
+    let mut validation_issues: Vec<Value> = Vec::new();
+    let mut add_issues = |module: &str, issues: Vec<String>| {
+        if issues.is_empty() {
+            return;
+        }
+        if let Some(entry) = modules.get_mut(module).and_then(Value::as_object_mut) {
+            entry.insert("invalid".into(), json!(issues.len()));
+            entry.insert("validationIssues".into(), json!(issues.clone()));
+        }
+        for issue in issues {
+            validation_issues.push(json!({ "module": module, "message": issue }));
+        }
+    };
+    add_issues("config", crate::config_snapshot().validate());
+    add_issues("economy", crate::storage::economy::get_settings(guild_id).validate());
+    add_issues("collection", crate::storage::collection::get_settings(guild_id).validate());
+    let module_list: Vec<Value> = modules.into_values().collect();
+    let invalid_entries: usize = module_list
+        .iter()
+        .filter_map(|item| item.get("invalid").and_then(Value::as_u64))
+        .sum::<u64>() as usize;
+    let excluded_count = excluded.len();
+    let without_ui = total.saturating_sub(available);
+    let coverage_percent = if total == 0 {
+        100.0
+    } else {
+        (((total.saturating_sub(without_ui + missing_defaults)) as f64) * 1000.0 / total as f64).round() / 10.0
+    };
+    json!({
+        "generatedAt": now(),
+        "guildId": guild_id,
+        "summary": {
+            "modules": module_list.len(),
+            "registered": total,
+            "availableInDashboard": available,
+            "editable": editable,
+            "excludedWithReason": excluded_count,
+            "requiresRestart": requires_restart,
+            "withoutUi": without_ui,
+            "missingDefaults": missing_defaults,
+            "invalidEntries": invalid_entries,
+            "changed": changed,
+            "coveragePercent": coverage_percent,
+            "allSafeSettingsAvailable": without_ui == 0 && missing_defaults == 0,
+        },
+        "modules": module_list,
+        "excluded": excluded,
+        "validationIssues": validation_issues,
+    })
+}
+
+pub(crate) fn config_all_settings_value() -> Value {
+    let snapshot = state().config.snapshot();
+    let mut flattened = Map::new();
+    flatten_config(&snapshot, "", &mut flattened);
+    Value::Object(flattened)
+}
+
+pub(crate) fn config_schema_entries(guild_id: &str) -> Vec<Value> {
+    let current = config_all_settings_value();
     let mut defaults = Map::new();
     for (key, value) in flatten_default_config() {
         defaults.insert(key, value);
@@ -2780,10 +3006,15 @@ async fn collection_api(
     method: &Method,
     body: &Bytes,
 ) -> Response {
-    if !ctx.has(security::COMMANDS_MANAGE) && !ctx.has(security::SYSTEM_VIEW) {
+    let can_view = ctx.has(security::COMMANDS_MANAGE) || ctx.has(security::SYSTEM_VIEW);
+    if !can_view {
         return forbidden();
     }
     let guild_id = ctx.guild_id();
+    let can_manage = ctx.has(security::COMMANDS_MANAGE);
+    let actor = ctx.member_id();
+    let now = chrono::Utc::now().timestamp();
+
     if rest.first() == Some(&"preview") {
         if *method != Method::GET {
             return method_not_allowed(Some("GET"));
@@ -2792,9 +3023,12 @@ async fn collection_api(
         if !matches!(rarity.as_str(), "common" | "uncommon" | "rare" | "epic" | "legendary") {
             return error(StatusCode::BAD_REQUEST, "bad_rarity", "Nieznana rzadkość.");
         }
+        let settings = crate::storage::collection::get_settings(&guild_id);
+        let style = settings.card_style.sanitized();
         let rarity_for_render = rarity.clone();
+        let brand = crate::ui::brand_name();
         let png = crate::utils::runtime::render(move || {
-            crate::ui::card::render_collection_card(
+            crate::ui::card::render_collection_card_styled(
                 "Przykładowa Postać",
                 "Sample Character",
                 "Przykładowa Seria",
@@ -2802,11 +3036,14 @@ async fn collection_api(
                 crate::storage::collection::rarity_stars(&rarity_for_render),
                 12345,
                 2500,
-                0,
+                12345,
                 "PODGLĄD",
                 None,
                 None,
                 None,
+                None,
+                &style,
+                &brand,
             )
         })
         .await;
@@ -2815,83 +3052,606 @@ async fn collection_api(
             None => error(StatusCode::SERVICE_UNAVAILABLE, "render_busy", "Kolejka renderowania jest pełna."),
         };
     }
+
+    if rest == ["card-style"] {
+        let settings = crate::storage::collection::get_settings(&guild_id);
+        match *method {
+            Method::GET => {
+                return ok(json!({
+                    "style": settings.card_style.sanitized(),
+                    "defaults": crate::storage::collection::CardStyle::default(),
+                    "rarities": ["common", "uncommon", "rare", "epic", "legendary"],
+                }));
+            }
+            Method::PATCH | Method::POST | Method::PUT => {
+                if !can_manage {
+                    return forbidden();
+                }
+                let payload = match parse_body_object(body) {
+                    Ok(value) => value,
+                    Err(response) => return response,
+                };
+                let value = payload
+                    .get("style")
+                    .or_else(|| payload.get("cardStyle"))
+                    .cloned()
+                    .unwrap_or(payload);
+                let mut style: crate::storage::collection::CardStyle = match serde_json::from_value(value) {
+                    Ok(style) => style,
+                    Err(err) => {
+                        return error(
+                            StatusCode::BAD_REQUEST,
+                            "bad_card_style",
+                            &format!("Nieprawidłowy styl karty: {err}"),
+                        );
+                    }
+                };
+                let issues = style.validate();
+                if !issues.is_empty() {
+                    return error(StatusCode::BAD_REQUEST, "bad_card_style", &issues.join(" "));
+                }
+                style = style.sanitized();
+                let before = serde_json::to_value(&settings).unwrap_or(json!({}));
+                let mut updated = settings.clone();
+                updated.card_style = style.clone();
+                if let Err(err) = crate::storage::collection::save_settings(&guild_id, &updated) {
+                    return error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", &err);
+                }
+                let after = serde_json::to_value(&updated).unwrap_or(json!({}));
+                record_config_version(&guild_id, &actor, "collection", &before, &after, "Zmiana Character Card Editor");
+                collection_audit(&guild_id, &actor, "card_style_update", "collection_card_style", "Zmiana wyglądu karty postaci w Character Card Editor", "collection_card_style", now);
+                return ok(json!({ "ok": true, "style": style }));
+            }
+            _ => return method_not_allowed(Some("GET, PATCH")),
+        }
+    }
+
+    if rest == ["card-style", "preview"] {
+        if *method != Method::POST && *method != Method::GET {
+            return method_not_allowed(Some("GET, POST"));
+        }
+        let settings = crate::storage::collection::get_settings(&guild_id);
+        let payload = if *method == Method::POST {
+            match parse_body_object(body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            }
+        } else {
+            json!({})
+        };
+        let style = if let Some(value) = payload
+            .get("style")
+            .or_else(|| payload.get("cardStyle"))
+            .cloned()
+        {
+            match serde_json::from_value::<crate::storage::collection::CardStyle>(value) {
+                Ok(style) => {
+                    let issues = style.validate();
+                    if !issues.is_empty() {
+                        return error(StatusCode::BAD_REQUEST, "bad_card_style", &issues.join(" "));
+                    }
+                    style.sanitized()
+                }
+                Err(err) => {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "bad_card_style",
+                        &format!("Nieprawidłowy styl karty: {err}"),
+                    );
+                }
+            }
+        } else {
+            settings.card_style.sanitized()
+        };
+        let rarity = payload
+            .get("rarity")
+            .and_then(Value::as_str)
+            .unwrap_or("epic")
+            .to_string();
+        if !matches!(rarity.as_str(), "common" | "uncommon" | "rare" | "epic" | "legendary") {
+            return error(StatusCode::BAD_REQUEST, "bad_rarity", "Nieznana rzadkość.");
+        }
+        let character = payload
+            .get("characterId")
+            .and_then(Value::as_i64)
+            .and_then(crate::storage::collection::get_character)
+            .or_else(|| crate::storage::collection::search_characters("", 1).into_iter().next())
+            .unwrap_or_else(|| crate::storage::collection::CharacterRow {
+                character_id: 12345,
+                name: "Przykładowa Postać".into(),
+                native_name: "サンプル".into(),
+                image: String::new(),
+                site_url: "https://anilist.co/character/12345".into(),
+                description: String::new(),
+                favourites: 12345,
+                gender: "Female".into(),
+                has_anime: true,
+                has_manga: false,
+                series: "Przykładowa Seria".into(),
+                series_json: vec!["Przykładowa Seria".into()],
+                rarity: rarity.clone(),
+                value: 2500,
+                updated_at: now,
+                blocked: false,
+            });
+        let status = payload
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("DOSTĘPNA")
+            .to_string();
+        let owner_name = payload
+            .get("ownerName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(60).collect::<String>());
+        let image = if character.image.is_empty() {
+            None
+        } else {
+            crate::utils::images::load(&character.image).await
+        };
+        let owner_avatar_url = payload
+            .get("ownerAvatarUrl")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let owner_avatar = match owner_avatar_url.as_deref() {
+            Some(url) if url.starts_with("https://") => crate::utils::images::load_avatar(url).await,
+            _ => None,
+        };
+        let name = character.name.clone();
+        let native = character.native_name.clone();
+        let series = character.series.clone();
+        let rarity_use = character.rarity.clone();
+        let stars = crate::storage::collection::rarity_stars(&rarity_use);
+        let favourites = character.favourites.max(0) as u64;
+        let value = character.value;
+        let character_id = character.character_id.max(0) as u64;
+        let brand = crate::ui::brand_name();
+        let png = crate::utils::runtime::render(move || {
+            crate::ui::card::render_collection_card_styled(
+                &name,
+                &native,
+                &series,
+                &rarity_use,
+                stars,
+                favourites,
+                value,
+                character_id,
+                &status,
+                owner_name.as_deref(),
+                owner_avatar.as_deref(),
+                image.as_ref(),
+                None,
+                &style,
+                &brand,
+            )
+        })
+        .await;
+        return match png {
+            Some(png) => common::bytes_response(StatusCode::OK, "image/png", png, &[]),
+            None => error(StatusCode::SERVICE_UNAVAILABLE, "render_busy", "Kolejka renderowania jest pełna."),
+        };
+    }
+
+    if rest == ["diagnostics"] {
+        if *method != Method::GET {
+            return method_not_allowed(Some("GET"));
+        }
+        let data = crate::storage::collection::dashboard_data(&guild_id);
+        return ok(data.get("diagnostics").cloned().unwrap_or_else(|| crate::storage::collection::diagnostics(&guild_id)));
+    }
+
+    if rest == ["pool"] {
+        if *method != Method::GET {
+            return method_not_allowed(Some("GET"));
+        }
+        let mut payload = crate::storage::collection::pool_inspector(&guild_id);
+        if let Some(object) = payload.as_object_mut() {
+            object.insert(
+                "cardPngCache".into(),
+                crate::commands::postac::card_cache_stats(),
+            );
+            object.insert(
+                "timings".into(),
+                json!(crate::storage::collection::recent_roll_timings(
+                    Some(&guild_id),
+                    30
+                )),
+            );
+        }
+        return ok(payload);
+    }
+
+    if rest == ["pool", "sync"] {
+        if *method != Method::POST {
+            return method_not_allowed(Some("POST"));
+        }
+        if !can_manage {
+            return forbidden();
+        }
+        let settings = crate::storage::collection::get_settings(&guild_id);
+        let started = std::time::Instant::now();
+        return match crate::systems::anime_pool::sync_pool_now(&settings).await {
+            Ok(synced) => {
+                collection_audit(
+                    &guild_id,
+                    &actor,
+                    "pool_sync",
+                    "anime_pool",
+                    "Ręczna synchronizacja puli postaci z AniList",
+                    &format!(
+                        "synced={synced}; target={}; duration_ms={}",
+                        settings.pool_target_size,
+                        started.elapsed().as_millis()
+                    ),
+                    now,
+                );
+                let mut pool = crate::storage::collection::pool_inspector(&guild_id);
+                if let Some(object) = pool.as_object_mut() {
+                    object.insert(
+                        "cardPngCache".into(),
+                        crate::commands::postac::card_cache_stats(),
+                    );
+                }
+                ok(json!({
+                    "ok": true,
+                    "synced": synced,
+                    "durationMs": started.elapsed().as_millis() as u64,
+                    "pool": pool,
+                }))
+            }
+            Err(err) => error(StatusCode::BAD_GATEWAY, "pool_sync_failed", &err),
+        };
+    }
+
+    if rest == ["cache", "clear"] {
+        if *method != Method::POST {
+            return method_not_allowed(Some("POST"));
+        }
+        if !can_manage {
+            return forbidden();
+        }
+        let payload = parse_body_object(body).unwrap_or_else(|_| json!({}));
+        let scope = payload
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or("cards");
+        if !matches!(scope, "cards" | "anilist" | "all") {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "invalid_scope",
+                "scope musi być cards, anilist lub all.",
+            );
+        }
+        let cleared_cards = if matches!(scope, "cards" | "all") {
+            crate::commands::postac::clear_card_cache()
+        } else {
+            0
+        };
+        let cleared_anilist = if matches!(scope, "anilist" | "all") {
+            let before = crate::utils::anilist::status()
+                .get("cacheSize")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            crate::utils::anilist::clear();
+            before
+        } else {
+            0
+        };
+        collection_audit(
+            &guild_id,
+            &actor,
+            "cache_clear",
+            "anime_collection_cache",
+            "Bezpieczne odświeżenie cache Anime Collection",
+            &format!("scope={scope}; cards={cleared_cards}; anilist={cleared_anilist}"),
+            now,
+        );
+        return ok(json!({
+            "ok": true,
+            "scope": scope,
+            "clearedCards": cleared_cards,
+            "clearedAniList": cleared_anilist,
+            "cache": {
+                "cardPng": crate::commands::postac::card_cache_stats(),
+                "anilist": crate::utils::anilist::status(),
+                "images": crate::utils::images::status(),
+            },
+        }));
+    }
+
+    if rest == ["simulate"] {
+        if *method != Method::POST {
+            return method_not_allowed(Some("POST"));
+        }
+        let payload = parse_body_object(body).unwrap_or_else(|_| json!({}));
+        let requested = payload
+            .get("count")
+            .or_else(|| payload.get("rolls"))
+            .and_then(Value::as_i64)
+            .unwrap_or(1000);
+        let count = requested.clamp(1, 100_000) as usize;
+        let user_id = payload
+            .get("userId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let filter_type = payload
+            .get("filterType")
+            .and_then(Value::as_str)
+            .unwrap_or("all")
+            .to_string();
+        if !matches!(
+            filter_type.as_str(),
+            "all" | "waifu" | "husbando" | "anime" | "manga"
+        ) {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "invalid_filter",
+                "filterType musi być all, waifu, husbando, anime lub manga.",
+            );
+        }
+        let seed = payload
+            .get("seed")
+            .and_then(Value::as_u64)
+            .or_else(|| payload.get("seed").and_then(Value::as_i64).map(|v| v as u64));
+        let gid = guild_id.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::storage::collection::simulate_rolls(
+                &gid,
+                user_id.as_deref(),
+                &filter_type,
+                count,
+                seed,
+            )
+        })
+        .await;
+        return match result {
+            Ok(Ok(value)) => ok(value),
+            Ok(Err(err)) => error(StatusCode::BAD_REQUEST, "simulation_failed", &err),
+            Err(err) => error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "simulation_failed",
+                &err.to_string(),
+            ),
+        };
+    }
+
+    if rest.first() == Some(&"admin") {
+        if *method != Method::POST {
+            return method_not_allowed(Some("POST"));
+        }
+        if !can_manage {
+            return forbidden();
+        }
+        let payload = parse_body_object(body).unwrap_or_else(|_| json!({}));
+        let reason = payload
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Operacja administracyjna Anime Collection")
+            .chars()
+            .take(200)
+            .collect::<String>();
+        match rest {
+            ["admin", "rolls", roll_id, "cancel"] => {
+                let cancelled = crate::storage::collection::admin_cancel_roll(&guild_id, roll_id, now);
+                if !cancelled {
+                    return error(StatusCode::NOT_FOUND, "roll_not_active", "Losowanie nie istnieje lub nie jest aktywne.");
+                }
+                collection_audit(&guild_id, &actor, "admin_cancel_roll", roll_id, &reason, &format!("roll_id={roll_id}"), now);
+                return ok(json!({ "ok": true, "cancelled": true, "rollId": roll_id }));
+            }
+            ["admin", "users", user_id, "reset-cooldown"] => {
+                let changed = crate::storage::collection::admin_reset_cooldown(&guild_id, user_id);
+                collection_audit(&guild_id, &actor, "admin_reset_cooldown", user_id, &reason, &format!("changed={changed}"), now);
+                return ok(json!({ "ok": true, "changed": changed, "userId": user_id }));
+            }
+            ["admin", "users", user_id, "reset-limits"] => {
+                let changed = crate::storage::collection::admin_reset_limits(&guild_id, user_id, now);
+                collection_audit(&guild_id, &actor, "admin_reset_limits", user_id, &reason, &format!("changed={changed}"), now);
+                return ok(json!({ "ok": true, "changed": changed, "userId": user_id }));
+            }
+            _ => {
+                return error(StatusCode::NOT_FOUND, "not_found", "Nie znaleziono operacji administracyjnej.");
+            }
+        }
+    }
+
     if !rest.is_empty() {
         return error(StatusCode::NOT_FOUND, "not_found", "Nie znaleziono endpointu.");
     }
     match *method {
         Method::GET => ok(crate::storage::collection::dashboard_data(&guild_id)),
         Method::PATCH | Method::POST => {
+            if !can_manage {
+                return forbidden();
+            }
             let payload = match parse_body_object(body) {
                 Ok(value) => value,
                 Err(response) => return response,
             };
-            let value = payload.get("settings").cloned().unwrap_or(payload);
-            let mut settings: crate::storage::collection::CollectionSettings =
-                match serde_json::from_value(value) {
-                    Ok(settings) => settings,
-                    Err(err) => {
-                        return error(
-                            StatusCode::BAD_REQUEST,
-                            "bad_settings",
-                            &format!("Nieprawidłowa konfiguracja: {err}"),
-                        );
-                    }
-                };
-            let issues = settings.validate();
-            if !issues.is_empty() {
-                return error(StatusCode::BAD_REQUEST, "bad_settings", &issues.join(" "));
-            }
-            settings.rolls_per_hour = settings.rolls_per_hour.clamp(1, 1000);
-            settings.roll_cooldown_seconds = settings.roll_cooldown_seconds.clamp(0, 3600);
-            settings.card_ttl_seconds = settings.card_ttl_seconds.clamp(5, 3600);
-            settings.claim_limit_hours = settings.claim_limit_hours.clamp(1, 720);
-            settings.claim_priority_seconds = settings.claim_priority_seconds.clamp(0, 300);
-            settings.wishlist_limit = settings.wishlist_limit.clamp(0, 100);
+            let existing = crate::storage::collection::get_settings(&guild_id);
+            let incoming = payload.get("settings").cloned().unwrap_or(payload);
+            let settings = match crate::storage::collection::merge_settings(&existing, &incoming) {
+                Ok(settings) => settings,
+                Err(err) => {
+                    return error(StatusCode::BAD_REQUEST, "bad_settings", &err);
+                }
+            };
             let before = serde_json::to_value(crate::storage::collection::get_settings(&guild_id)).unwrap_or(json!({}));
             if let Err(err) = crate::storage::collection::save_settings(&guild_id, &settings) {
                 return error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", &err);
             }
             let after = serde_json::to_value(&settings).unwrap_or(json!({}));
-            record_config_version(&guild_id, &ctx.member_id(), "collection", &before, &after, "Zmiana konfiguracji Anime Collection");
-            crate::storage::collection::audit_record_db(
-                &guild_id,
-                &ctx.member_id(),
-                "settings_update",
-                "collection_settings",
-                "Zmiana konfiguracji przez dashboard",
-                "collection_settings",
-                chrono::Utc::now().timestamp(),
-            );
+            record_config_version(&guild_id, &actor, "collection", &before, &after, "Zmiana konfiguracji Anime Collection");
+            collection_audit(&guild_id, &actor, "settings_update", "collection_settings", "Zmiana konfiguracji przez dashboard", "collection_settings", now);
             ok(json!({ "ok": true, "settings": settings }))
         }
         _ => method_not_allowed(Some("GET, PATCH")),
     }
 }
 
-fn commands_resource(
+fn collection_audit(guild_id: &str, actor: &str, action: &str, target: &str, reason: &str, detail: &str, now: i64) {
+    crate::storage::collection::audit_record_db(guild_id, actor, action, target, reason, detail, now);
+    let action_name = format!("collection.{action}");
+    stores::audit_record(
+        guild_id,
+        actor,
+        &action_name,
+        "collection",
+        Some(target),
+        None,
+        Some(detail),
+        Some("success"),
+        Some(reason),
+    );
+}
+
+async fn commands_resource(
     ctx: &GuildContext,
+    rest: &[&str],
     method: &Method,
     query: &HashMap<String, String>,
+    body: &Bytes,
 ) -> Response {
-    if *method != Method::GET {
-        return method_not_allowed(Some("GET"));
-    }
-    if !ctx.has(security::COMMANDS_MANAGE) && !ctx.has(security::SYSTEM_VIEW) {
+    let can_view = ctx.has(security::COMMANDS_MANAGE) || ctx.has(security::SYSTEM_VIEW);
+    if !can_view {
         return forbidden();
+    }
+    let guild_id = ctx.guild_id();
+    let actor = ctx.member_id();
+    let action = rest.first().copied().unwrap_or("");
+    let command_name = rest.get(1).copied().unwrap_or("");
+    if *method == Method::POST && action == "sync" {
+        if !ctx.has(security::COMMANDS_MANAGE) {
+            return forbidden();
+        }
+        let Some(runtime) = crate::runtime::context() else {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "runtime_unavailable",
+                "Bot nie jest połączony z Discordem — synchronizacja rejestru komend jest chwilowo niedostępna.",
+            );
+        };
+        let synced = crate::events::custom_commands::sync_guild_id_string(runtime, &guild_id).await;
+        stores::audit_record(
+            &guild_id,
+            &actor,
+            "commands.sync",
+            "commands",
+            Some(&guild_id),
+            None,
+            Some(&format!("custom={synced}")),
+            Some("success"),
+            Some("Synchronizacja rejestru komend z Discordem"),
+        );
+        return ok(json!({
+            "ok": true,
+            "synced": synced,
+            "totalBuiltIn": crate::command_manager().count(),
+            "guildId": guild_id,
+            "scope": "guild",
+        }));
+    }
+    if !command_name.is_empty() && (*method == Method::PATCH || *method == Method::PUT) {
+        if !ctx.has(security::COMMANDS_MANAGE) {
+            return forbidden();
+        }
+        let payload = match parse_body_object(body) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        let before = crate::storage::command_config::effective_command(&guild_id, command_name);
+        match crate::storage::command_config::set_override(&guild_id, command_name, &payload, &actor) {
+            Ok(after) => {
+                stores::audit_record(
+                    &guild_id,
+                    &actor,
+                    "command.update",
+                    "commands",
+                    Some(command_name),
+                    Some(&before.to_string()),
+                    Some(&after.to_string()),
+                    Some("success"),
+                    Some("Zmiana konfiguracji komendy z dashboardu"),
+                );
+                return ok(json!({ "ok": true, "command": after }));
+            }
+            Err(message) => {
+                return error(StatusCode::BAD_REQUEST, "bad_command_config", &message);
+            }
+        }
+    }
+    if *method == Method::POST && !command_name.is_empty() && rest.get(2) == Some(&"reset") {
+        if !ctx.has(security::COMMANDS_MANAGE) {
+            return forbidden();
+        }
+        let before = crate::storage::command_config::effective_command(&guild_id, command_name);
+        if crate::storage::command_config::reset_override(&guild_id, command_name) {
+            let after = crate::storage::command_config::effective_command(&guild_id, command_name);
+            stores::audit_record(
+                &guild_id,
+                &actor,
+                "command.reset",
+                "commands",
+                Some(command_name),
+                Some(&before.to_string()),
+                Some(&after.to_string()),
+                Some("success"),
+                Some("Przywrócenie domyślnej konfiguracji komendy"),
+            );
+            return ok(json!({ "ok": true, "command": after }));
+        }
+        return ok(json!({
+            "ok": true,
+            "command": crate::storage::command_config::effective_command(&guild_id, command_name),
+            "changed": false,
+        }));
+    }
+    if *method != Method::GET {
+        return method_not_allowed(Some("GET, PATCH, POST"));
     }
     let catalog = crate::commands::registry::help_catalog(&crate::command_manager().definitions());
     let stats = crate::commands::registry::stats_snapshot();
+    let effective: std::collections::HashMap<String, Value> =
+        crate::storage::command_config::effective_commands(&guild_id)
+            .into_iter()
+            .filter_map(|item| {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                name.map(|name| (name, item))
+            })
+            .collect();
     let search = q(query, "q", "").trim().to_lowercase();
     let category = q(query, "category", "").trim().to_lowercase();
     let module_filter = q(query, "module", "").trim().to_lowercase();
+    let enabled_filter = q(query, "enabled", "").trim().to_lowercase();
     let items: Vec<Value> = catalog
         .into_iter()
-        .filter(|entry| {
+        .filter_map(|entry| {
+            if !command_name.is_empty() && entry.name != command_name {
+                return None;
+            }
             if !category.is_empty() && entry.category.id() != category {
-                return false;
+                return None;
             }
             if !module_filter.is_empty() && entry.module.to_lowercase() != module_filter {
-                return false;
+                return None;
+            }
+            let policy = effective.get(&entry.name).cloned().unwrap_or_else(|| {
+                crate::storage::command_config::effective_command(&guild_id, &entry.name)
+            });
+            let enabled = policy.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            if enabled_filter == "true" && !enabled {
+                return None;
+            }
+            if enabled_filter == "false" && enabled {
+                return None;
             }
             if !search.is_empty() {
                 let haystack = format!(
@@ -2903,19 +3663,16 @@ fn commands_resource(
                 )
                 .to_lowercase();
                 if !haystack.contains(&search) {
-                    return false;
+                    return None;
                 }
             }
-            true
-        })
-        .map(|entry| {
             let stat = stats.get(&entry.name).cloned().unwrap_or_default();
             let average_ms = if stat.uses > 0 {
                 ((stat.total_ms as f64 / stat.uses as f64) * 10.0).round() / 10.0
             } else {
                 0.0
             };
-            json!({
+            let mut item = json!({
                 "name": entry.name,
                 "description": entry.description,
                 "category": entry.category.id(),
@@ -2926,13 +3683,38 @@ fn commands_resource(
                 "example": entry.example,
                 "usages": entry.usages,
                 "usageCount": stat.uses,
+                "deniedCount": stat.denied,
                 "lastUsed": if stat.last_used > 0 { Value::from(stat.last_used) } else { Value::Null },
                 "averageMs": average_ms,
                 "errorCount": stat.errors,
-                "enabled": true,
-            })
+            });
+            if let (Some(target), Some(source)) = (item.as_object_mut(), policy.as_object()) {
+                for key in [
+                    "enabled",
+                    "cooldownSeconds",
+                    "defaultCooldownSeconds",
+                    "requiredRoles",
+                    "allowedChannels",
+                    "overridden",
+                    "updatedAt",
+                    "updatedBy",
+                    "requiresDiscordSync",
+                    "requiresRestart",
+                ] {
+                    if let Some(value) = source.get(key) {
+                        target.insert(key.to_string(), value.clone());
+                    }
+                }
+            }
+            Some(item)
         })
         .collect();
+    if !command_name.is_empty() && *method == Method::GET {
+        return match items.into_iter().next() {
+            Some(item) => ok(item),
+            None => error(StatusCode::NOT_FOUND, "command_not_found", "Nie znaleziono komendy."),
+        };
+    }
     let categories: Vec<Value> = crate::commands::registry::Category::ALL
         .iter()
         .map(|category| {
@@ -2944,12 +3726,18 @@ fn commands_resource(
         })
         .collect();
     let total = items.len();
+    let disabled = items
+        .iter()
+        .filter(|item| item.get("enabled").and_then(Value::as_bool) == Some(false))
+        .count();
     ok(json!({
         "items": items,
         "total": total,
+        "disabledCount": disabled,
         "categories": categories,
-        "configuredGuildId": ctx.guild_id(),
+        "configuredGuildId": guild_id,
         "registrationScope": "guild",
+        "runtimeEnforced": true,
     }))
 }
 
@@ -8521,34 +9309,111 @@ async fn admin_suite_resource(
                 return forbidden();
             }
             let name = rest.get(1).copied().unwrap_or("");
-            let started = match name {
-                "save" | "flush" => {
-                    state().save_all();
-                    true
-                }
-                _ => false,
+            let target = match name {
+                "save" | "flush" => "save_all",
+                other => other,
             };
-            return ok(json!({ "ok": started }));
+            let started = std::time::Instant::now();
+            return match crate::systems::scheduler::trigger(target).await {
+                Ok(result) => {
+                    stores::audit_record(
+                        &ctx.guild_id(),
+                        &ctx.member_id(),
+                        "scheduler.run",
+                        "scheduler",
+                        Some(target),
+                        None,
+                        Some(&format!("{} ms", started.elapsed().as_millis())),
+                        Some("success"),
+                        Some("Ręczne uruchomienie zadania scheduler"),
+                    );
+                    ok(result)
+                }
+                Err(message) => {
+                    stores::audit_record(
+                        &ctx.guild_id(),
+                        &ctx.member_id(),
+                        "scheduler.run",
+                        "scheduler",
+                        Some(target),
+                        None,
+                        None,
+                        Some("failed"),
+                        Some(&message),
+                    );
+                    error(StatusCode::BAD_REQUEST, "task_error", &message)
+                }
+            };
         }
-        let items = json!([
-            {
-                "id": "save",
-                "name": "Zapis wszystkich danych",
-                "description": "Zapisuje dane modułów i magazynów JSON.",
-                "module": "storage",
-                "intervalSeconds": 0,
-                "running": false,
-                "enabled": true,
-            }
-        ]);
-        return ok(json!({ "items": items }));
+        if *method != Method::GET {
+            return method_not_allowed(Some("GET"));
+        }
+        return ok(crate::systems::scheduler::list());
     }
     if sub == "modules" && *method == Method::POST && rest.get(2) == Some(&"restart") {
         if !ctx.has(security::DIAGNOSTICS_MANAGE) {
             return forbidden();
         }
         let name = rest.get(1).copied().unwrap_or("");
-        let restarted = crate::module_manager().restart(name).await; return ok(json!({ "ok": restarted }));
+        let restarted = crate::module_manager().restart(name).await;
+        stores::audit_record(
+            &ctx.guild_id(),
+            &ctx.member_id(),
+            "module.restart",
+            "modules",
+            Some(name),
+            None,
+            Some(if restarted { "ok" } else { "failed" }),
+            Some(if restarted { "success" } else { "failed" }),
+            Some("Restart modułu z dashboardu"),
+        );
+        return ok(json!({ "ok": restarted }));
+    }
+    if sub == "modules"
+        && *method == Method::POST
+        && matches!(rest.get(2), Some(&"enable") | Some(&"disable"))
+    {
+        if !ctx.has(security::DIAGNOSTICS_MANAGE) {
+            return forbidden();
+        }
+        let name = rest.get(1).copied().unwrap_or("");
+        let enabled = rest.get(2) == Some(&"enable");
+        let before = crate::module_manager()
+            .health()
+            .into_iter()
+            .find(|module| module.name.eq_ignore_ascii_case(name))
+            .map(|module| serde_json::to_value(module.state).unwrap_or_else(|_| json!("UNKNOWN")));
+        return match crate::module_manager()
+            .set_enabled(name, enabled, &ctx.member_id())
+            .await
+        {
+            Ok((_, state)) => {
+                stores::audit_record(
+                    &ctx.guild_id(),
+                    &ctx.member_id(),
+                    if enabled { "module.enable" } else { "module.disable" },
+                    "modules",
+                    Some(name),
+                    before.as_ref().map(|value| value.to_string()).as_deref(),
+                    Some(&format!("{state:?}")),
+                    Some("success"),
+                    Some("Zmiana stanu modułu z dashboardu"),
+                );
+                ok(json!({
+                    "ok": true,
+                    "name": name,
+                    "enabled": enabled,
+                    "state": serde_json::to_value(state).unwrap_or_else(|_| json!("UNKNOWN")),
+                }))
+            }
+            Err(err) => error(StatusCode::NOT_FOUND, "module_not_found", &err),
+        };
+    }
+    if sub == "database" {
+        if *method != Method::GET {
+            return method_not_allowed(Some("GET"));
+        }
+        return ok(crate::storage::integrity::report());
     }
     if sub == "errors" {
         if *method == Method::POST && rest.len() >= 2 {
@@ -8593,7 +9458,7 @@ async fn admin_suite_resource(
         .map(|module| {
             json!({
                 "name": module.name,
-                "status": serde_json::to_value(module.state).unwrap_or_else(|_| json!("Healthy")),
+                "status": serde_json::to_value(module.state).unwrap_or_else(|_| json!("ERROR")),
                 "startedAt": module.started_at,
                 "stoppedAt": module.stopped_at,
                 "lastError": module.last_error,
@@ -8601,6 +9466,13 @@ async fn admin_suite_resource(
                 "startupMillis": module.startup_millis,
                 "restartable": module.restartable,
                 "dependencies": module.dependencies,
+                "dependencyStates": module.dependency_states,
+                "enabled": module.enabled,
+                "description": module.description,
+                "category": module.category,
+                "configIssues": module.config_issues,
+                "missingPermissions": module.missing_permissions,
+                "lastHealthCheckAt": module.last_health_check_at,
             })
         })
         .collect();
@@ -8643,9 +9515,9 @@ async fn admin_suite_resource(
         "messageLogs": message_log_stats(&ctx.guild_id()),
         "performance": {
             "latency": crate::metrics::snapshot().get("latency").cloned().unwrap_or_else(|| json!({})),
-            "tasks": {},
-            "schedulerActive": 0,
-            "schedulerClosed": 0,
+            "tasks": crate::systems::scheduler::summary(),
+            "schedulerActive": crate::systems::scheduler::summary().get("running").and_then(Value::as_u64).unwrap_or(0),
+            "schedulerClosed": crate::systems::scheduler::summary().get("total").and_then(Value::as_u64).unwrap_or(0),
             "cache": {
                 "anilist": crate::utils::anilist::status(),
                 "images": crate::utils::images::status(),
@@ -10507,7 +11379,18 @@ async fn config_resource(
             if !module.is_empty() {
                 items.retain(|item| item.get("module").and_then(Value::as_str).map(|m| m.to_lowercase()) == Some(module.clone()));
             }
-            return ok(json!({ "items": items, "revision": config_revision(&guild_id) }));
+            let revision = config_revision(&guild_id);
+            for item in &mut items {
+                if let Some(object) = item.as_object_mut() {
+                    object.insert("configVersion".into(), json!(revision));
+                }
+            }
+            return ok(json!({ "items": items, "revision": revision }));
+        }
+        "coverage" => {
+            if !ctx.has(security::CONFIG_VIEW) { return forbidden(); }
+            if *method != Method::GET { return method_not_allowed(Some("GET")); }
+            return ok(config_coverage_report(&guild_id));
         }
         "search" => {
             if !ctx.has(security::CONFIG_VIEW) { return forbidden(); }
@@ -10813,6 +11696,185 @@ async fn config_resource(
         "changed": changed_value,
         "revision": next_revision,
     }))
+}
+
+// ------------------------------------------------------------------ templates (Message Template Studio)
+
+fn templates_resource(
+    ctx: &GuildContext,
+    rest: &[&str],
+    method: &Method,
+    query: &HashMap<String, String>,
+    body: &Bytes,
+) -> Response {
+    let guild_id = ctx.guild_id();
+    let id = rest.first().copied().unwrap_or("");
+    if id.is_empty() {
+        if *method != Method::GET {
+            return method_not_allowed(Some("GET"));
+        }
+        if !ctx.has(security::CONFIG_VIEW) {
+            return forbidden();
+        }
+        let items = crate::storage::templates::definitions(&guild_id);
+        let overridden = items
+            .iter()
+            .filter(|item| item.get("overridden").and_then(Value::as_bool) == Some(true))
+            .count();
+        return ok(json!({
+            "items": items,
+            "total": items.len(),
+            "overridden": overridden,
+            "guildId": guild_id,
+        }));
+    }
+    let action = rest.get(1).copied().unwrap_or("");
+    if action == "preview" {
+        if !ctx.has(security::CONFIG_VIEW) {
+            return forbidden();
+        }
+        if *method != Method::POST {
+            return method_not_allowed(Some("POST"));
+        }
+        let payload = match parse_body_object(body) {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        };
+        let content = payload.get("content").and_then(Value::as_str);
+        let samples = payload.get("samples");
+        return match crate::storage::templates::preview(&guild_id, id, content, samples) {
+            Ok(result) => ok(result),
+            Err(err) => error(StatusCode::BAD_REQUEST, "template_preview_failed", &err),
+        };
+    }
+    if action == "history" {
+        if !ctx.has(security::CONFIG_VIEW) {
+            return forbidden();
+        }
+        if *method != Method::GET {
+            return method_not_allowed(Some("GET"));
+        }
+        let limit = clamp_i64(q_int(query, "limit", 20), 1, 100) as usize;
+        let items = crate::storage::templates::history(&guild_id, id, limit);
+        return ok(json!({ "items": items, "templateId": id }));
+    }
+    if matches!(action, "reset" | "restore") {
+        if !ctx.has(security::CONFIG_MANAGE) {
+            return forbidden();
+        }
+        if *method != Method::POST {
+            return method_not_allowed(Some("POST"));
+        }
+        let payload = parse_body_object(body).unwrap_or_else(|_| json!({}));
+        let default_reason = if action == "reset" {
+            "Reset szablonu do domyślnego"
+        } else {
+            "Przywrócenie wersji szablonu"
+        };
+        let reason = str_of(&payload, "reason", default_reason);
+        let before = crate::storage::templates::effective_content(&guild_id, id);
+        let result = if action == "reset" {
+            crate::storage::templates::reset_override(&guild_id, id, &ctx.member_id(), &reason)
+        } else {
+            let version = i64_of(&payload, "version", 0);
+            if version <= 0 {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_version",
+                    "Podaj numer wersji do przywrócenia.",
+                );
+            }
+            crate::storage::templates::restore_version(
+                &guild_id,
+                id,
+                version,
+                &ctx.member_id(),
+                &reason,
+            )
+        };
+        return match result {
+            Ok(template) => {
+                let after = template
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                stores::audit_record(
+                    &guild_id,
+                    &ctx.member_id(),
+                    if action == "reset" {
+                        "template.reset"
+                    } else {
+                        "template.restore"
+                    },
+                    "templates",
+                    Some(id),
+                    before.as_deref(),
+                    Some(&after),
+                    Some("success"),
+                    Some(&reason),
+                );
+                ok(json!({ "ok": true, "template": template }))
+            }
+            Err(err) => error(StatusCode::BAD_REQUEST, "template_update_failed", &err),
+        };
+    }
+    if *method == Method::GET {
+        if !ctx.has(security::CONFIG_VIEW) {
+            return forbidden();
+        }
+        return match crate::storage::templates::template(&guild_id, id) {
+            Some(item) => ok(item),
+            None => error(
+                StatusCode::NOT_FOUND,
+                "template_not_found",
+                "Nie znaleziono szablonu wiadomości.",
+            ),
+        };
+    }
+    if *method == Method::PATCH || *method == Method::PUT {
+        if !ctx.has(security::CONFIG_MANAGE) {
+            return forbidden();
+        }
+        let payload = match parse_body_object(body) {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        };
+        let Some(content) = payload.get("content").and_then(Value::as_str) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "invalid_content",
+                "Pole content musi być tekstem.",
+            );
+        };
+        let reason = str_of(&payload, "reason", "Edycja szablonu wiadomości");
+        let before = crate::storage::templates::effective_content(&guild_id, id);
+        return match crate::storage::templates::set_override(
+            &guild_id,
+            id,
+            content,
+            &ctx.member_id(),
+            &reason,
+        ) {
+            Ok(template) => {
+                let version = template.get("version").cloned().unwrap_or(Value::Null);
+                stores::audit_record(
+                    &guild_id,
+                    &ctx.member_id(),
+                    "template.update",
+                    "templates",
+                    Some(id),
+                    before.as_deref(),
+                    Some(content),
+                    Some("success"),
+                    Some(&reason),
+                );
+                ok(json!({ "ok": true, "template": template, "version": version }))
+            }
+            Err(err) => error(StatusCode::BAD_REQUEST, "template_update_failed", &err),
+        };
+    }
+    method_not_allowed(Some("GET, PATCH, PUT, POST"))
 }
 
 // ------------------------------------------------------------------ messages

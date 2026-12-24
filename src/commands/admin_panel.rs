@@ -1,7 +1,7 @@
 use serenity::all::{
     ButtonStyle, CommandInteraction, ComponentInteraction, Context, CreateActionRow, CreateCommand,
-    CreateComponent, CreateInteractionResponse, CreateInteractionResponseMessage, EditAttachments,
-    EditInteractionResponse, GenericChannelId, MessageFlags, Permissions,
+ 
+ GenericChannelId, Permissions,
 };
 
 use crate::core::{
@@ -36,22 +36,7 @@ fn member_is_admin(interaction: &ComponentInteraction) -> bool {
 }
 
 async fn edit_admin_response(ctx: &Context, interaction: &ComponentInteraction, panel: Panel) {
-    let mut panel = panel;
-    let files = panel.take_files();
-    let container = panel.into_container();
-    let mut edit = EditInteractionResponse::new()
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(vec![CreateComponent::Container(container)]);
-    if !files.is_empty() {
-        let mut attachments = EditAttachments::new();
-        for file in files {
-            attachments = attachments.add(file);
-        }
-        edit = edit.attachments(attachments);
-    }
-    if let Err(err) = interaction.edit_response(&ctx.http, edit).await {
-        tracing::error!("[AdminPanel] Blad edycji odpowiedzi: {err}");
-    }
+    crate::utils::interaction::component_update_panel(ctx, interaction, panel).await;
 }
 
 struct AdminPanelCommand;
@@ -147,16 +132,8 @@ impl ButtonHandler for AdminPanelButton {
                 component_reply_panel(ctx, interaction, ui::error("Brak uprawnień."), true).await;
                 return;
             }
-            let result = interaction
-                .create_response(
-                    &ctx.http,
-                    CreateInteractionResponse::Defer(
-                        CreateInteractionResponseMessage::new().ephemeral(true),
-                    ),
-                )
-                .await;
-            crate::utils::interaction::record_response(result.is_ok());
-            if result.is_err() {
+            crate::utils::interaction::component_defer_message(ctx, interaction, true).await;
+            if !crate::utils::responder::is_acknowledged(interaction.id.get()) {
                 return;
             }
 

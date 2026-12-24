@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use image::RgbaImage;
 use serenity::all::{
     ChannelType, CommandInteraction, CommandOptionType, ComponentInteraction, Context,
-    CreateAttachment, CreateCommand, CreateCommandOption, CreateComponent, CreateMessage,
-    EditAttachments, EditInteractionResponse, GenericChannelId, GuildId, Member, Message,
-    MessageFlags, User, UserId,
+ CreateCommand, CreateCommandOption, CreateMessage,
+ GenericChannelId, GuildId, Member, Message,
+ User, UserId,
+ CreateComponent, MessageFlags,
 };
 
 use crate::core::{
@@ -20,8 +21,7 @@ use crate::utils::interaction::{
     integer_option, is_admin, member_avatar, reply_panel, string_option, user_option, user_option_id,
 };
 
-const MAX_SESSIONS: usize = 32;
-const SESSION_TTL_SECONDS: i64 = 900;
+
 
 // ------------------------------------------------------------------ kolejka renderowania (statystyki)
 
@@ -108,7 +108,10 @@ fn store_insert(store: &Mutex<SessionStore>, message_id: u64, session: WrappedSe
             guard.order.push_back(message_id);
         }
         guard.map.insert(message_id, session);
-        while guard.map.len() > MAX_SESSIONS {
+        let max_sessions = crate::config_snapshot()
+            .wrapped_interactive_max_sessions
+            .clamp(1, 256) as usize;
+        while guard.map.len() > max_sessions {
             if let Some(oldest) = guard.order.pop_front() {
                 guard.map.remove(&oldest);
             } else {
@@ -298,31 +301,10 @@ async fn edit_command_panel(
     attachment: Option<(&str, Vec<u8>)>,
 ) -> Option<Message> {
     let mut panel = panel;
-    let files = panel.take_files();
-    let container = panel.into_container();
-    let mut attachments = EditAttachments::new();
-    let mut has_attachments = false;
-    for file in files {
-        attachments = attachments.add(file);
-        has_attachments = true;
-    }
     if let Some((filename, data)) = attachment {
-        attachments = attachments.add(CreateAttachment::bytes(data, filename.to_string()));
-        has_attachments = true;
+        panel = panel.add_file_bytes(filename, data);
     }
-    let mut edit = EditInteractionResponse::new()
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(vec![CreateComponent::Container(container)]);
-    if has_attachments {
-        edit = edit.attachments(attachments);
-    }
-    match command.edit_response(&ctx.http, edit).await {
-        Ok(message) => Some(message),
-        Err(err) => {
-            tracing::error!("[Wrapped] Nie udalo sie wyslac panelu: {err}");
-            None
-        }
-    }
+    crate::utils::interaction::edit_panel_message(ctx, command, panel).await
 }
 
 async fn edit_component_panel(
@@ -332,27 +314,10 @@ async fn edit_component_panel(
     attachment: Option<(&str, Vec<u8>)>,
 ) {
     let mut panel = panel;
-    let files = panel.take_files();
-    let container = panel.into_container();
-    let mut attachments = EditAttachments::new();
-    let mut has_attachments = false;
-    for file in files {
-        attachments = attachments.add(file);
-        has_attachments = true;
-    }
     if let Some((filename, data)) = attachment {
-        attachments = attachments.add(CreateAttachment::bytes(data, filename.to_string()));
-        has_attachments = true;
+        panel = panel.add_file_bytes(filename, data);
     }
-    let mut edit = EditInteractionResponse::new()
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(vec![CreateComponent::Container(container)]);
-    if has_attachments {
-        edit = edit.attachments(attachments);
-    }
-    if let Err(err) = interaction.edit_response(&ctx.http, edit).await {
-        tracing::error!("[Wrapped] Nie udalo sie zaktualizowac panelu: {err}");
-    }
+    crate::utils::interaction::component_update_panel(ctx, interaction, panel).await;
 }
 
 fn component_is_admin(interaction: &ComponentInteraction) -> bool {
@@ -539,7 +504,10 @@ impl SlashCommand for WrappedCommand {
                 admin,
                 &settings,
             );
-            let expires = now_secs() + SESSION_TTL_SECONDS;
+            let expires = now_secs()
+                + crate::config_snapshot()
+                    .wrapped_interactive_session_ttl_seconds
+                    .clamp(60, 86_400) as i64;
             let owner = member.user.id.get().to_string();
             let panel = wrapped::user_panel(
                 &snapshot,
@@ -661,7 +629,10 @@ impl SlashCommand for ServerStatsCommand {
                 )
             })
             .await;
-            let expires = now_secs() + SESSION_TTL_SECONDS;
+            let expires = now_secs()
+                + crate::config_snapshot()
+                    .wrapped_interactive_session_ttl_seconds
+                    .clamp(60, 86_400) as i64;
             let owner = member.user.id.get().to_string();
             let panel = wrapped::server_panel(
                 &snapshot,

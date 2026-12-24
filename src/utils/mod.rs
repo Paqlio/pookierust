@@ -3,6 +3,7 @@ pub mod helpers;
 pub mod http;
 pub mod images;
 pub mod interaction;
+pub mod responder;
 pub mod runtime;
 pub mod ship;
 pub mod sysinfo;

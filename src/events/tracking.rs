@@ -161,7 +161,7 @@ fn end_session(guild_id: &str, user_id: &str) {
     }
 }
 
-fn tick_voice() {
+pub(crate) fn voice_tick() {
     let now = now_ms();
     if let Ok(mut map) = sessions().lock() {
         for session in map.values_mut() {
@@ -203,7 +203,11 @@ fn ensure_voice_tick() {
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            tick_voice();
+            let _ = crate::systems::scheduler::run("voice_tick", "schedule", async {
+                voice_tick();
+                Ok(())
+            })
+            .await;
         }
     });
 }

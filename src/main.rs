@@ -104,13 +104,7 @@ impl EventHandler for BotEventHandler {
             metrics::metrics()
                 .events_total
                 .fetch_add(1, Ordering::Relaxed);
-            let event_ctx = ctx.clone();
             let event_owned = event.clone();
-            tokio::spawn(async move {
-                let event_start = Instant::now();
-                event_manager().dispatch(&event_ctx, &event_owned).await;
-                metrics::metrics().events.record(event_start.elapsed());
-            });
             let Ok(interaction_permit) = Arc::clone(interaction_semaphore()).try_acquire_owned()
             else {
                 metrics::metrics()
@@ -119,69 +113,120 @@ impl EventHandler for BotEventHandler {
                 tracing::warn!(
                     "[Router] Odrzucono interakcje - limit 256 rownoleglych interakcji osiagniety."
                 );
-                crate::utils::interaction::reply_overloaded(&ctx, &interaction).await;
+                let overload_ctx = ctx.clone();
+                let overload_interaction = interaction.clone();
+                tokio::spawn(async move {
+                    crate::utils::interaction::with_response_timer(
+                        crate::utils::responder::with_trace(&overload_interaction, async {
+                            crate::utils::interaction::reply_overloaded(
+                                &overload_ctx,
+                                &overload_interaction,
+                            )
+                            .await;
+                        }),
+                    )
+                    .await;
+                });
                 return;
             };
             tokio::spawn(async move {
                 let _permit = interaction_permit;
-                crate::utils::interaction::with_response_timer(async move {
-                    metrics::metrics()
-                        .commands_total
-                        .fetch_add(1, Ordering::Relaxed);
-                    let start = Instant::now();
-                    match &interaction {
-                        Interaction::Command(command) => {
-                            if let Err(err) = handle_dedup(&interaction) {
-                                metrics::metrics()
-                                    .interactions_duplicate
-                                    .fetch_add(1, Ordering::Relaxed);
-                                tracing::warn!("[Router] {err}");
-                                return;
+                let trace_interaction = interaction.clone();
+                crate::utils::interaction::with_response_timer(
+                    crate::utils::responder::with_trace(&trace_interaction, async move {
+                        metrics::metrics()
+                            .commands_total
+                            .fetch_add(1, Ordering::Relaxed);
+                        let start = Instant::now();
+                        if let Err(err) = handle_dedup(&interaction) {
+                            metrics::metrics()
+                                .interactions_duplicate
+                                .fetch_add(1, Ordering::Relaxed);
+                            tracing::warn!("[Router] {err}");
+                            return;
+                        }
+                        let result = match &interaction {
+                            Interaction::Command(command) => {
+                                if manager.command(command.data.name.as_str()).is_some() {
+                                    AssertUnwindSafe(manager.dispatch(&ctx, &interaction))
+                                        .catch_unwind()
+                                        .await
+                                } else {
+                                    Ok(())
+                                }
                             }
-                            let name = command.data.name.as_str();
-                            if let Some(handler) = manager.command(name) {
-                                if AssertUnwindSafe(handler.run(&ctx, command))
+                            _ => {
+                                AssertUnwindSafe(manager.dispatch(&ctx, &interaction))
                                     .catch_unwind()
                                     .await
-                                    .is_err()
-                                {
-                                    metrics::metrics()
-                                        .command_errors
-                                        .fetch_add(1, Ordering::Relaxed);
-                                    tracing::error!(
-                                        "[Router] Komenda /{name} zakonczyla sie panika."
-                                    );
-                                }
-                            } else {
-                                tracing::debug!("[Router] Brak wbudowanego handlera dla /{name}");
+                            }
+                        };
+                        if result.is_err() {
+                            metrics::metrics()
+                                .command_errors
+                                .fetch_add(1, Ordering::Relaxed);
+                            tracing::error!("[Router] Obsluga interakcji zakonczyla sie panika.");
+                            let interaction_id = interaction.id().get();
+                            if crate::utils::responder::needs_autocomplete_fallback(interaction_id)
+                                && !matches!(interaction, Interaction::Autocomplete(_))
+                            {
+                                let fallback_ctx = ctx.clone();
+                                let fallback_interaction = interaction.clone();
+                                tokio::spawn(async move {
+                                    crate::utils::interaction::reply_overloaded(
+                                        &fallback_ctx,
+                                        &fallback_interaction,
+                                    )
+                                    .await;
+                                });
                             }
                         }
-                        _ => {
-                            if AssertUnwindSafe(manager.dispatch(&ctx, &interaction))
-                                .catch_unwind()
-                                .await
-                                .is_err()
-                            {
-                                metrics::metrics()
-                                    .command_errors
-                                    .fetch_add(1, Ordering::Relaxed);
+                        // Exactly one dispatch for InteractionCreate event handlers (custom
+                        // commands, workflow triggers). The previous implementation spawned
+                        // EventManager and then also called it synchronously, which executed
+                        // handlers twice and caused duplicate interaction responses.
+                        event_manager().dispatch(&ctx, &event_owned).await;
+                        if let Interaction::Autocomplete(command) = &interaction
+                            && crate::utils::responder::needs_autocomplete_fallback(
+                                command.id.get(),
+                            )
+                        {
+                            crate::utils::responder::set_handler(format!(
+                                "autocomplete_fallback:{}",
+                                command.data.name
+                            ));
+                            let fallback = tokio::time::timeout(
+                                crate::utils::interaction::autocomplete_deadline(),
+                                crate::utils::interaction::respond_autocomplete(
+                                    &ctx,
+                                    command,
+                                    Vec::new(),
+                                ),
+                            )
+                            .await;
+                            if fallback.is_err() {
                                 tracing::error!(
-                                    "[Router] Obsluga interakcji zakonczyla sie panika."
+                                    target: "interaction",
+                                    interaction_id = command.id.get(),
+                                    command = command.data.name.as_str(),
+                                    handler = "autocomplete_fallback",
+                                    "nie udalo sie wyslac awaryjnej pustej odpowiedzi autocomplete"
                                 );
                             }
                         }
-                    }
-                    let elapsed = start.elapsed();
-                    metrics::metrics().commands.record(elapsed);
-                    if elapsed > Duration::from_millis(1500) {
-                        tracing::warn!(
-                            "[Router] Wolna obsluga interakcji: {} ms",
-                            elapsed.as_millis()
-                        );
-                    }
-                })
+                        let elapsed = start.elapsed();
+                        metrics::metrics().commands.record(elapsed);
+                        if elapsed > Duration::from_millis(1500) {
+                            tracing::warn!(
+                                "[Router] Wolna obsluga interakcji: {} ms",
+                                elapsed.as_millis()
+                            );
+                        }
+                    }),
+                )
                 .await;
             });
+            return;
         }
         let event_start = Instant::now();
         metrics::metrics()
@@ -489,12 +534,16 @@ async fn spawn_gateway_metrics() {
     let mut interval = tokio::time::interval(Duration::from_secs(15));
     loop {
         interval.tick().await;
-        let latency = runtime::context().and_then(|ctx| ctx.runner_info.read().latency);
-        if let Some(latency) = latency {
-            metrics::metrics()
-                .gateway_ping_us
-                .store(latency.as_micros() as u64, Ordering::Relaxed);
-        }
+        let _ = crate::systems::scheduler::run("gateway_metrics", "schedule", async {
+            let latency = runtime::context().and_then(|ctx| ctx.runner_info.read().latency);
+            if let Some(latency) = latency {
+                metrics::metrics()
+                    .gateway_ping_us
+                    .store(latency.as_micros() as u64, Ordering::Relaxed);
+            }
+            Ok(())
+        })
+        .await;
     }
 }
 
@@ -537,10 +586,23 @@ async fn main() {
     for issue in settings.validate() {
         tracing::warn!("[Config] {issue}");
     }
+    let recovery = crate::storage::integrity::run_startup_recovery();
+    tracing::info!(
+        "[Recovery] Wygaszone karty: {}, czas: {} ms",
+        recovery
+            .get("expiredRolls")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        recovery
+            .get("durationMs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    );
 
     COMMANDS.get_or_init(|| Arc::new(CommandManager::new()));
     EVENTS.get_or_init(|| Arc::new(EventManager::new()));
     MODULES.get_or_init(|| Arc::new(ModuleManager::new()));
+    crate::systems::scheduler::init();
     tracing::info!(
         "[Init] Komendy: {}, eventy: {}, moduly: {}",
         command_manager().count(),
@@ -590,6 +652,7 @@ async fn main() {
 
     let modules = module_manager().clone();
     modules.start_all().await;
+    crate::systems::anime_pool::start_background();
     tracing::info!("[Modules] Moduly uruchomione.");
     let save_loop = start_save_loop(modules.clone());
     tokio::spawn(spawn_gateway_metrics());

@@ -371,6 +371,7 @@ pub struct CommandStat {
     pub total_ms: u64,
     pub last_used: i64,
     pub errors: u64,
+    pub denied: u64,
 }
 
 fn stats() -> &'static Mutex<HashMap<String, CommandStat>> {
@@ -392,6 +393,19 @@ pub fn record_command(name: &str, elapsed: Duration, error: bool) {
     }
     if guard.len() > 512 {
         guard.retain(|_, item| item.uses > 0);
+    }
+}
+
+pub fn record_command_denied(name: &str) {
+    let mut guard = stats().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard.entry(name.to_string()).or_default();
+    entry.denied = entry.denied.saturating_add(1);
+    entry.last_used = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if guard.len() > 512 {
+        guard.retain(|_, item| item.uses > 0 || item.denied > 0);
     }
 }
 

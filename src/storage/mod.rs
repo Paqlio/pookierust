@@ -2,12 +2,16 @@ pub mod analytics;
 pub mod anime;
 pub mod coinflip;
 pub mod collection;
+pub mod command_config;
 pub mod economy;
+pub mod integrity;
 pub mod json;
 pub mod levels;
 pub mod member_events;
+pub mod module_config;
 pub mod progression;
 pub mod questions;
+pub mod templates;
 pub mod weekly;
 
 pub use analytics::AnalyticsData;

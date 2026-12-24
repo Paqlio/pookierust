@@ -11,10 +11,11 @@ use serde_json::{json, Value};
 use serenity::all::{
     ButtonStyle, Channel, CommandInteraction, CommandOptionType, ComponentInteraction,
     ComponentInteractionDataKind, CreateActionRow, CreateButton, CreateCommand,
-    CreateCommandOption, CreateComponent, CreateInteractionResponse,
-    CreateInteractionResponseMessage, CreateSelectMenu, CreateSelectMenuKind,
-    CreateSelectMenuOption, EditAttachments, EditInteractionResponse, EditMessage,
-    GenericChannelId, GuildId, Message, MessageFlags, MessageId, UserId,
+ CreateCommandOption, 
+ CreateSelectMenu, CreateSelectMenuKind,
+ CreateSelectMenuOption, EditMessage,
+ GenericChannelId, GuildId, Message, MessageId, UserId,
+ CreateComponent, EditAttachments, MessageFlags,
 };
 
 use crate::core::{
@@ -2700,20 +2701,7 @@ async fn edit_panel_message(
     command: &CommandInteraction,
     panel: Panel,
 ) -> Option<Message> {
-    let mut panel = panel;
-    let files = panel.take_files();
-    let container = panel.into_container();
-    let mut edit = EditInteractionResponse::new()
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(vec![CreateComponent::Container(container)]);
-    if !files.is_empty() {
-        let mut attachments = EditAttachments::new();
-        for file in files {
-            attachments = attachments.add(file);
-        }
-        edit = edit.attachments(attachments);
-    }
-    command.edit_response(&ctx.http, edit).await.ok()
+    crate::utils::interaction::edit_panel_message(ctx, command, panel).await
 }
 
 // ============================================================================
@@ -5026,18 +5014,7 @@ async fn component_defer_ephemeral(
     ctx: &serenity::all::Context,
     interaction: &ComponentInteraction,
 ) {
-    let result = interaction
-        .create_response(
-            &ctx.http,
-            CreateInteractionResponse::Defer(
-                CreateInteractionResponseMessage::new().ephemeral(true),
-            ),
-        )
-        .await;
-    crate::utils::interaction::record_response(result.is_ok());
-    if let Err(err) = result {
-        tracing::error!("[Anime] defer: {err}");
-    }
+    crate::utils::interaction::component_defer_message(ctx, interaction, true).await;
 }
 
 async fn reject_rate_limit(

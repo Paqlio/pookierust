@@ -13,6 +13,7 @@ fn started(key: &'static str) -> bool {
 
 fn spawn_loop(
     key: &'static str,
+    task_id: &'static str,
     initial_delay: Duration,
     period: Duration,
     run: fn() -> BoxFuture<'static, ()>,
@@ -25,7 +26,11 @@ fn spawn_loop(
         let mut ticker = tokio::time::interval(period);
         loop {
             ticker.tick().await;
-            run().await;
+            let _ = crate::systems::scheduler::run(task_id, "schedule", async move {
+                run().await;
+                Ok(())
+            })
+            .await;
         }
     });
 }
@@ -53,6 +58,7 @@ impl BotModule for WorkflowSchedulerModule {
         Box::pin(async move {
             spawn_loop(
                 "workflows scheduler",
+                "workflows_scheduler",
                 Duration::from_secs(30),
                 Duration::from_secs(30),
                 workflow_tick_future,
@@ -79,6 +85,7 @@ impl BotModule for ServerBackupSchedulerModule {
             state.automod.save();
             spawn_loop(
                 "server backups scheduler",
+                "backups_scheduler",
                 Duration::from_secs(300),
                 Duration::from_secs(1800),
                 backup_tick_future,

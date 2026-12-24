@@ -43,6 +43,33 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
   return payload as T;
 }
 
+export async function apiBlob(path: string, init: RequestInit = {}): Promise<Blob> {
+  const method = (init.method || 'GET').toUpperCase();
+  const headers = new Headers(init.headers || {});
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && csrfToken) {
+    headers.set('X-CSRF-Token', csrfToken);
+  }
+  let response: Response;
+  try {
+    response = await fetch(path, { credentials: 'same-origin', ...init, headers });
+  } catch (error) {
+    if ((error as any)?.name === 'AbortError') throw error;
+    throw new ApiError(0, 'network_error', 'Brak połączenia z serwerem. Sprawdź host lub połączenie sieciowe.');
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let payload: any = null;
+    try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
+    const err = payload?.error;
+    if (response.status === 401) window.dispatchEvent(new CustomEvent('pookie:unauthorized'));
+    throw new ApiError(response.status, err?.code || `http_${response.status}`, err?.message || `HTTP ${response.status}`, err?.fields);
+  }
+  return response.blob();
+}
+
 export const apiJson = {
   get: <T = any>(path: string, signal?: AbortSignal) => api<T>(path, { signal }),
   post: <T = any>(path: string, body?: any) => api<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) }),

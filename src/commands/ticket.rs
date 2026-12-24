@@ -7,10 +7,10 @@ use chrono_tz::Europe::Warsaw;
 use serenity::all::{
     ButtonStyle, Channel, ChannelId, ChannelType, CommandInteraction, CommandOptionType, Component,
     ComponentInteraction, ContainerComponent, Context, CreateChannel,
-    CreateCommand, CreateCommandOption, CreateComponent, CreateInputText, CreateInteractionResponse,
-    CreateInteractionResponseMessage, CreateLabel, CreateModal, CreateModalComponent, EditAttachments,
-    EditChannel, EditInteractionResponse, GenericChannelId, GetMessages, GuildId, InputTextStyle,
-    LabelComponent, Message, MessageFlags, MessageId, ModalComponent, ModalInteraction,
+ CreateCommand, CreateCommandOption, CreateInputText, 
+ CreateLabel, CreateModal, CreateModalComponent, 
+ EditChannel, GenericChannelId, GetMessages, GuildId, InputTextStyle,
+ LabelComponent, Message, MessageId, ModalComponent, ModalInteraction,
     PermissionOverwrite, PermissionOverwriteType, Permissions, RoleId, SectionComponent, UserId,
 };
 
@@ -31,8 +31,7 @@ const OPEN_ID: &str = "ticket";
 const MODAL_ID: &str = "ticket_modal";
 const CLOSE_ID: &str = "off";
 const CONFIRM_ID: &str = "off1";
-const COUNTDOWN_SECONDS: i32 = 5;
-const MAX_ARCHIVE_MESSAGES: usize = 2000;
+
 
 fn creator_id(topic: &str) -> Option<&str> {
     topic.strip_prefix(TOPIC_PREFIX).map(|rest| rest.split(',').next().unwrap_or(""))
@@ -390,12 +389,7 @@ impl ButtonHandler for TicketButton {
                         .description("Opisz sytuację szczegółowo, aby administracja mogła Ci pomóc."),
                 ),
             ]);
-            if let Err(err) = interaction
-                .create_response(&ctx.http, CreateInteractionResponse::Modal(modal))
-                .await
-            {
-                tracing::error!("[Ticket] Blad modala: {err}");
-            }
+            crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
         })
     }
 }
@@ -424,22 +418,7 @@ fn modal_subject_and_body(interaction: &ModalInteraction) -> (String, String) {
 }
 
 async fn modal_edit_panel(ctx: &Context, interaction: &ModalInteraction, panel: Panel) {
-    let mut panel = panel;
-    let files = panel.take_files();
-    let container = panel.into_container();
-    let mut edit = EditInteractionResponse::new()
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(vec![CreateComponent::Container(container)]);
-    if !files.is_empty() {
-        let mut attachments = EditAttachments::new();
-        for file in files {
-            attachments = attachments.add(file);
-        }
-        edit = edit.attachments(attachments);
-    }
-    if let Err(err) = interaction.edit_response(&ctx.http, edit).await {
-        tracing::error!("[Ticket] Blad edycji odpowiedzi: {err}");
-    }
+    crate::utils::interaction::modal_update_panel(ctx, interaction, panel).await;
 }
 
 struct TicketModal;
@@ -500,17 +479,8 @@ impl ModalHandler for TicketModal {
             }
 
             let (subject, body) = modal_subject_and_body(interaction);
-            let result = interaction
-                .create_response(
-                    &ctx.http,
-                    CreateInteractionResponse::Defer(
-                        CreateInteractionResponseMessage::new().ephemeral(true),
-                    ),
-                )
-                .await;
-            crate::utils::interaction::record_response(result.is_ok());
-            if let Err(err) = result {
-                tracing::error!("[Ticket] Blad defer: {err}");
+            crate::utils::interaction::modal_defer(ctx, interaction, true).await;
+            if !crate::utils::responder::is_acknowledged(interaction.id.get()) {
                 return;
             }
 
@@ -831,22 +801,7 @@ fn countdown_panel(left: i32) -> Panel {
 }
 
 async fn edit_component_panel(ctx: &Context, interaction: &ComponentInteraction, panel: Panel) {
-    let mut panel = panel;
-    let files = panel.take_files();
-    let container = panel.into_container();
-    let mut edit = EditInteractionResponse::new()
-        .flags(MessageFlags::IS_COMPONENTS_V2)
-        .components(vec![CreateComponent::Container(container)]);
-    if !files.is_empty() {
-        let mut attachments = EditAttachments::new();
-        for file in files {
-            attachments = attachments.add(file);
-        }
-        edit = edit.attachments(attachments);
-    }
-    if let Err(err) = interaction.edit_response(&ctx.http, edit).await {
-        tracing::error!("[Ticket] Blad edycji odpowiedzi: {err}");
-    }
+    crate::utils::interaction::component_update_panel(ctx, interaction, panel).await;
 }
 
 async fn abort_close(
@@ -922,9 +877,12 @@ async fn archive_and_delete(
     creator: &str,
 ) {
     let generic = interaction.channel_id;
+    let max_messages = crate::config_snapshot()
+        .ticket_max_archive_messages
+        .clamp(100, 10_000) as usize;
     let mut all: Vec<Message> = Vec::new();
     let mut before: Option<MessageId> = None;
-    while all.len() < MAX_ARCHIVE_MESSAGES {
+    while all.len() < max_messages {
         let mut request = GetMessages::new().limit(100);
         if let Some(id) = before {
             request = request.before(id);
@@ -1192,23 +1150,17 @@ impl ButtonHandler for CloseButton {
                 .await;
                 return;
             }
-            let result = interaction
-                .create_response(
-                    &ctx.http,
-                    CreateInteractionResponse::Defer(
-                        CreateInteractionResponseMessage::new().ephemeral(true),
-                    ),
-                )
-                .await;
-            crate::utils::interaction::record_response(result.is_ok());
-            if let Err(err) = result {
-                tracing::error!("[Ticket] Blad defer: {err}");
+            crate::utils::interaction::component_defer_message(ctx, interaction, true).await;
+            if !crate::utils::responder::is_acknowledged(interaction.id.get()) {
                 finish_closing(channel_raw);
                 return;
             }
 
-            edit_component_panel(ctx, interaction, countdown_panel(COUNTDOWN_SECONDS)).await;
-            for left in (1..=COUNTDOWN_SECONDS - 1).rev() {
+            let countdown = crate::config_snapshot()
+                .ticket_close_countdown_seconds
+                .clamp(1, 120);
+            edit_component_panel(ctx, interaction, countdown_panel(countdown)).await;
+            for left in (1..=countdown - 1).rev() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 edit_component_panel(ctx, interaction, countdown_panel(left)).await;
             }

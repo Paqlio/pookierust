@@ -149,6 +149,31 @@ Wszystkie rekordy serwera maja `guild_id`; `auction_settlements` i `quest_reward
 4. Nowy typ nagrody: dodaj obsluge w `grant_reward_list` (monety, XP, przedmioty, boostery, losowania, tytuly/odznaki) i zestawy w `reward_bundles`.
 5. Nowy typ aukcji: `source_type` w `auctions` + obsluga w `deliver_auction_asset`; ceny i limity zawsze waliduj po stronie backendu.
 
+## Anime Collection - losowania, interakcje i karty postaci
+
+### Losowania i cooldowny
+
+- Wszystkie timestampy sa przechowywane w UTC (sekundy); strefa `Europe/Warsaw` (lub `rollResetTimezone`) sluzy wylacznie do wyrownania granic okresu odnowienia limitu i prezentacji.
+- Cooldown blokuje wylacznie gdy `now < next_available_at`; dokladny moment wygasniecia pozwala na losowanie. Wyliczanie odbywa sie w `collection::next_available_at` / `cooldown_remaining_seconds`.
+- Uzytkownik moze miec wiele rownoleglych aktywnych kart (domyslnie max 10, limit mozna wylaczyc: `maxActiveRollsEnabled`). Kazda karta ma wlasny `rollId`, `guildId`, `userId`, `characterId`, `channelId`, `messageId`, `price`, `createdAt`, `expiresAt` i status (`ACTIVE`, `PURCHASED`, `EXPIRED`, `CANCELLED`). Nowe losowanie nie uniewaznia poprzednich kart.
+- Wygasle karty nie sa liczone jako aktywne nawet przed dzialaniem schedulera; scheduler `kolekcja` cyklicznie oznacza je jako `EXPIRED`, a po restarcie `collection::init` normalizuje statusy i wygasza przeterminowane karty.
+- Przycisk „Losuj ponownie” korzysta z tej samej funkcji domenowej co `/losuj` (`generate_roll`), nie ma osobnego cooldownu, pokazuje wynik jako osobna odpowiedz (deferred ephemeral), nie zastepuje starej karty i nie pobiera limitu przy bledzie. `rerollBehavior` wybiera nowa karte publiczna na kanale albo karte ephemeral.
+- Limit zakupow (`claimLimitHours`, 0 = brak limitu) i cena sa ponownie weryfikowane w transakcji `IMMEDIATE`; pobranie srodkow i zapis wlasciciela sa atomowe. Zakup anuluje pozostale aktywne oferty tej samej postaci, a stara interakcja nie pozwala kupic ponownie.
+
+### Interakcje, autocomplete i diagnostyka
+
+- Centralny responder (`src/utils/responder.rs`) sledzi stan per interaction ID: `UNACKNOWLEDGED`, `DEFERRED`, `RESPONDED`, `UPDATED`, `FAILED` i blokuje drugi initial response oraz drugi autocomplete.
+- `FullEvent::InteractionCreate` jest dispatchowany do `EventManager` dokladnie raz (wczesniejszy podwojny dispatch powodowal wielokrotne odpowiedzi). Custom commandy sa pominiete, gdy koliduja z wbudowana komenda; autocomplete wbudowanych komend nalezy wylacznie do `CommandManager`.
+- Autocomplete: bez defer/follow-up/Components V2, maks. 25 propozycji, limit czasu 1.8 s i awaryjna pusta lista przy braku odpowiedzi/bledzie.
+- Logi strukturalne (tracing, target `interaction`): interaction ID, typ, komenda, handler, guild ID, stan, czas, correlation ID, kod bledu Discord (m.in. 40060) - bez tokenow.
+- Diagnostyka w dashboardzie (`/collection` -> Diagnostyka): aktywne/wygasle losowania, limity i cooldowny uzytkownikow, ostatnie bledy losowania i interakcji, licznik 40060, czasy autocomplete. Operacje administracyjne (anulowanie losowania, reset cooldownu/limitow) sa w Audit Logs.
+
+### Character Card Editor
+
+- Generator PNG zostal zachowany i rozszerzony o `CardStyle` (`collection::CardStyle`): wymiary, kolory, typografia, uklad portretu, zaokraglenia, widocznosc elementow oraz style per rzadkosc (akcent, obramowanie, tlo). Ramki z Inventory (`PROFILE_FRAME`) i grafiki AniList sa cache'owane; render idzie przez ograniczona kolejke `utils::runtime::render`, a gotowe PNG maja osobny cache.
+- Dynamiczne dane (saldo, limity, cooldown, wygasniecie) sa pod grafika jako Components V2 i nie wymuszaja ponownego renderu karty.
+- Endpointy: `GET/PATCH /api/v1/guilds/{id}/collection/card-style`, `POST /api/v1/guilds/{id}/collection/card-style/preview` (podglad rzeczywiscie wygenerowanej karty z backendu), `GET /api/v1/guilds/{id}/collection/diagnostics`, `POST /api/v1/guilds/{id}/collection/admin/rolls/{rollId}/cancel`, `POST /api/v1/guilds/{id}/collection/admin/users/{userId}/reset-cooldown|reset-limits`.
+
 ## Dashboard 3.0 — Unified Control Center
 
 Frontend znajduje sie w `frontend/` (React 18, TypeScript, Vite, Tailwind CSS, daisyUI, Lucide Icons, React Router). Repozytorium nie zawieralo wczesniej zrodel frontendu — tylko zbudowane pliki w `resources/web`; dlatego zrodla zostaly odtworzone jako `frontend/`, a poprzedni panel zostal zachowany jako `/legacy.html`. Build trafia do `resources/web/index.html` i `resources/web/assets-v3/` (`npm run build`). Nie dodano bibliotek UI poza daisyUI/Tailwind i Lucide.
@@ -194,6 +219,15 @@ npm run build
 - Tabela SQLite `config_versions` (tworzona automatycznie w `data/anime-collection.db`) przechowuje wersje konfiguracji z aktorem, modułem, snapshotem, lista zmian, powodem i czasem.
 - Preferencje wygladu pozostaja w istniejacym magazynie `web-appearance.json`; `merge_user_theme` uzupelnia nowe pola domyslne bez utraty dotychczasowych ustawien.
 - Bufor logow jest ulotny (in-memory), nie zmienia plikow logow ani konfiguracji.
+
+## Production Readiness - Command Center, Scheduler, Module Health, Message Templates
+
+- **Command Management** (`/commands`, `GET/PATCH /api/v1/guilds/{id}/commands/{name}`, `POST .../reset`, `POST .../sync`): per-serwerowe wlaczanie/wylaczanie komend, cooldowny, wymagane role i dozwolone kanaly egzekwowane centralnie w `CommandManager::dispatch_command`; zmiany dzialaja w runtime bez ponownej rejestracji komend. Konfiguracja w `data/command-config.json`, zmiany w audycie i statystykach komend.
+- **Scheduler** (`src/systems/scheduler.rs`, `GET /api/v1/guilds/{id}/admin-suite/tasks`, `POST .../tasks/{id}/run`): centralny rejestr wszystkich petli w tle (zapis danych, wygaszanie losowan, pytanie dnia, ranking tygodniowy, Wrapped, progresja, automatyzacje, backupy, porzadkowanie logow, voice tick, anime, gateway metrics). Kazdy przebieg zapisuje status, czas, blad, trigger i liczniki; wybrane zadania mozna uruchomic recznie z Diagnostics.
+- **Module Health Center** (`/modules`, `POST .../admin-suite/modules/{name}/enable|disable|restart`): statusy `HEALTHY / DEGRADED / DISABLED / MISCONFIGURED / MISSING_PERMISSIONS / DEPENDENCY_UNAVAILABLE / ERROR`, opis i kategoria modulu, wykrywanie brakow konfiguracji, brakujacych uprawnien Discord (poziom serwera) i niedostepnych zaleznosci. Moduly mozna wylaczac/wlaczac z dashboardu (`data/module-config.json`), stan jest sprawdzany przy starcie i na biezaco w health.
+- **Message Template Studio** (`/templates`, `GET /templates`, `GET/PATCH /templates/{id}`, `POST .../preview`, `POST .../reset`, `GET .../history`, `POST .../restore`): centralny rejestr szablonow (powitania czatu i karty powitalnej, licznik czlonkow, awans poziomu, naglowek pytania dnia, powiadomienie DM progresji) z lista placeholderow, walidacja nieznanych placeholderow i dlugosci, podgladem na zywo, nadpisaniami per serwer (`data/message-templates.json`) i historia wersji w tabeli `template_versions`.
+- **Integralnosc danych i odzyskiwanie po restarcie** (`GET .../admin-suite/database`): `PRAGMA integrity_check`, `quick_check`, `foreign_key_check`, rozmiary i liczniki tabel SQLite, walidacja plikow JSON w katalogu danych, raport odzyskiwania po starcie (wygaszenie nieaktualnych kart losowan, wygasle efekty/rezerwacje, rozliczenie aukcji po downtime). Szczegoly w `PRODUCTION_READINESS.md`.
+- **Konfiguracja**: nowe klucze `discord.welcome.*` (tresci powitan), `discord.tickets.close-countdown-seconds`, `discord.tickets.max-archive-messages`, `wrapped.interactive.max-sessions`, `wrapped.interactive.session-ttl-seconds`; `ConfigFile::load` uzupelnia brakujace domyslne klucze z szablonu bez nadpisywania wartosci uzytkownika, a `/config/coverage` raportuje pokrycie i wykluczenia (sekrety redagowane jako `***`).
 
 ## Wydajnosc, stabilnosc i diagnostyka
 

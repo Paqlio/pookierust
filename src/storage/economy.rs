@@ -1496,23 +1496,10 @@ pub(crate) fn credit_tx(
     Ok(amount)
 }
 
-pub fn character_price(
-    guild_id: &str,
+fn compute_character_price(
+    settings: &EconomySettings,
     character: &crate::storage::collection::CharacterRow,
-) -> (i64, i64) {
-    let settings = get_settings(guild_id);
-    if let Ok(conn) = conn() {
-        let guard = conn.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(price) = guard.query_row(
-            "SELECT price FROM character_price_overrides WHERE character_id=?1",
-            params![character.character_id],
-            |r| r.get::<_, i64>(0),
-        ) {
-            if price > 0 {
-                return (price, settings.price_version);
-            }
-        }
-    }
+) -> i64 {
     let (min, max) = settings.price_range(&character.rarity);
     let (low, high) = match character.rarity.as_str() {
         "legendary" => (settings.price_epic_max, settings.price_epic_max.max(80_000)),
@@ -1527,7 +1514,61 @@ pub fn character_price(
         0.0
     };
     let price = (min as f64 + (max - min) as f64 * factor).round() as i64;
-    (price.clamp(min, max), settings.price_version)
+    price.clamp(min, max)
+}
+
+fn character_price_with_override<F>(
+    settings: &EconomySettings,
+    character: &crate::storage::collection::CharacterRow,
+    override_price: F,
+) -> (i64, i64)
+where
+    F: FnOnce() -> Option<i64>,
+{
+    if let Some(price) = override_price() {
+        if price > 0 {
+            return (price, settings.price_version);
+        }
+    }
+    (
+        compute_character_price(settings, character),
+        settings.price_version,
+    )
+}
+
+pub fn character_price(
+    guild_id: &str,
+    character: &crate::storage::collection::CharacterRow,
+) -> (i64, i64) {
+    let settings = get_settings(guild_id);
+    let override_price = || -> Option<i64> {
+        let conn = conn().ok()?;
+        let guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .query_row(
+                "SELECT price FROM character_price_overrides WHERE character_id=?1",
+                params![character.character_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+    };
+    character_price_with_override(&settings, character, override_price)
+}
+
+fn character_price_tx(
+    tx: &rusqlite::Transaction<'_>,
+    settings: &EconomySettings,
+    character: &crate::storage::collection::CharacterRow,
+) -> (i64, i64) {
+    let override_price = || -> Option<i64> {
+        tx.query_row(
+            "SELECT price FROM character_price_overrides WHERE character_id=?1",
+            params![character.character_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+    };
+    character_price_with_override(settings, character, override_price)
 }
 
 #[derive(Clone, Debug)]
@@ -1564,6 +1605,9 @@ pub fn purchase_character_offer(
     roll_id: &str,
     now: i64,
 ) -> CharacterPurchaseOutcome {
+    use crate::storage::collection::{
+        ROLL_STATUS_ACTIVE, ROLL_STATUS_CANCELLED, ROLL_STATUS_EXPIRED, ROLL_STATUS_PURCHASED,
+    };
     let Ok(conn) = conn() else {
         return CharacterPurchaseOutcome::Error("Brak bazy ekonomii.".into());
     };
@@ -1578,26 +1622,20 @@ pub fn purchase_character_offer(
     if roll.guild_id != guild {
         return CharacterPurchaseOutcome::Expired;
     }
-    if roll.status == "claimed" {
-        return CharacterPurchaseOutcome::AlreadyClaimed;
-    }
-    if roll.status != "open" || roll.expires_at <= now {
-        let _ = tx.execute(
-            "UPDATE active_rolls SET status='expired' WHERE roll_id=?1 AND status='open'",
-            params![roll_id],
-        );
-        let _ = tx.commit();
+    if roll.expires_at <= now || roll.status == ROLL_STATUS_EXPIRED {
+        if roll.status == ROLL_STATUS_ACTIVE {
+            let _ = tx.execute(
+                "UPDATE active_rolls SET status=?2 WHERE roll_id=?1 AND status=?3",
+                params![roll_id, ROLL_STATUS_EXPIRED, ROLL_STATUS_ACTIVE],
+            );
+            let _ = tx.commit();
+        }
         return CharacterPurchaseOutcome::Expired;
     }
     let col_settings = crate::storage::collection::get_settings_in_tx(&tx, guild);
-    if col_settings.claim_mode == "roller_only" && roll.user_id != user {
-        return CharacterPurchaseOutcome::RollerOnly;
-    }
-    if col_settings.claim_mode == "priority" && roll.user_id != user && now < roll.priority_until {
-        return CharacterPurchaseOutcome::PriorityLocked {
-            until: roll.priority_until,
-        };
-    }
+    // Sprawdzenie właściciela odbywa się przed statusem oferty, żeby np.
+    // anulowana oferta po zakupie innej karty zwracała jasny komunikat
+    // "postać posiada właściciela".
     let owned: Option<String> = tx
         .query_row(
             "SELECT user_id FROM ownership WHERE guild_id=?1 AND character_id=?2",
@@ -1610,6 +1648,23 @@ pub fn purchase_character_offer(
     if let Some(owner) = owned {
         return CharacterPurchaseOutcome::AlreadyOwned { owner_id: owner };
     }
+    if matches!(
+        roll.status.as_str(),
+        ROLL_STATUS_PURCHASED | ROLL_STATUS_CANCELLED
+    ) {
+        return CharacterPurchaseOutcome::AlreadyClaimed;
+    }
+    if roll.status != ROLL_STATUS_ACTIVE {
+        return CharacterPurchaseOutcome::Expired;
+    }
+    if col_settings.claim_mode == "roller_only" && roll.user_id != user {
+        return CharacterPurchaseOutcome::RollerOnly;
+    }
+    if col_settings.claim_mode == "priority" && roll.user_id != user && now < roll.priority_until {
+        return CharacterPurchaseOutcome::PriorityLocked {
+            until: roll.priority_until,
+        };
+    }
     let blocked: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM blocked_users WHERE guild_id=?1 AND user_id=?2",
@@ -1620,15 +1675,21 @@ pub fn purchase_character_offer(
     if blocked > 0 {
         return CharacterPurchaseOutcome::Blocked;
     }
-    let settings = get_settings_in_tx(&tx, guild);
-    let limit_hours = if settings.purchase_limit_hours > 0 {
-        settings.purchase_limit_hours
-    } else {
-        col_settings.claim_limit_hours
-    };
+    // Limit zakupów postaci jest konfigurowany w Anime Collection
+    // (`claimLimitHours`); 0 oznacza brak limitu.
+    let limit_hours = col_settings.claim_limit_hours;
     if limit_hours > 0 {
-        let last: i64 = tx.query_row("SELECT COALESCE(last_claim_at,0) FROM user_claim_limits WHERE guild_id=?1 AND user_id=?2", params![guild, user], |r| r.get(0)).optional().ok().flatten().unwrap_or(0);
-        let next = last + limit_hours * 3600;
+        let last: i64 = tx
+            .query_row(
+                "SELECT COALESCE(last_claim_at,0) FROM user_claim_limits WHERE guild_id=?1 AND user_id=?2",
+                params![guild, user],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let next = last.saturating_add(limit_hours * 3600);
         if last > 0 && next > now {
             return CharacterPurchaseOutcome::LimitCooldown { next_at: next };
         }
@@ -1637,11 +1698,20 @@ pub fn purchase_character_offer(
     else {
         return CharacterPurchaseOutcome::Error("Brak postaci.".into());
     };
+    // Cena oferty jest ponownie odczytywana z aktualnego rekordu karty w tej
+    // samej transakcji; przy braku zapisanej ceny liczona jest cena bieżąca.
+    let settings = get_settings_in_tx(&tx, guild);
+    let current_price = character_price_tx(&tx, &settings, &character).0;
     let price = if roll.price > 0 {
         roll.price
+    } else if roll.price < 0 {
+        return CharacterPurchaseOutcome::Error("Nieprawidłowa cena oferty.".into());
     } else {
-        character_price(guild, &character).0
+        current_price
     };
+    if price < 0 {
+        return CharacterPurchaseOutcome::Error("Nieprawidłowa cena oferty.".into());
+    }
     let wallet = match wallet_tx(&tx, guild, user, now) {
         Ok(w) => w,
         Err(err) => return CharacterPurchaseOutcome::Error(err.to_string()),
@@ -1656,7 +1726,14 @@ pub fn purchase_character_offer(
             missing: price - wallet.cash,
         };
     }
-    let changed = tx.execute("INSERT OR IGNORE INTO ownership(guild_id,character_id,user_id,claimed_at,favorite,tradeable) VALUES (?1,?2,?3,?4,0,1)", params![guild, roll.character_id, user, now]).unwrap_or(0);
+    // Atomowy zapis właściciela: PRIMARY KEY (guild_id, character_id) gwarantuje
+    // dokładnie jednego właściciela nawet przy równoległych zakupach z różnych kart.
+    let changed = tx
+        .execute(
+            "INSERT OR IGNORE INTO ownership(guild_id,character_id,user_id,claimed_at,favorite,tradeable) VALUES (?1,?2,?3,?4,0,1)",
+            params![guild, roll.character_id, user, now],
+        )
+        .unwrap_or(0);
     if changed == 0 {
         let owner_id = tx
             .query_row(
@@ -1669,7 +1746,20 @@ pub fn purchase_character_offer(
     }
     let purchase_id = new_id();
     let idem = format!("character_purchase:{roll_id}");
-    tx.execute("UPDATE economy_accounts SET cash=cash-?3, total_spent=total_spent+?3, updated_at=?4 WHERE guild_id=?1 AND user_id=?2", params![guild, user, price, now]).ok();
+    let debited = tx
+        .execute(
+            "UPDATE economy_accounts SET cash=cash-?3, total_spent=total_spent+?3, updated_at=?4
+             WHERE guild_id=?1 AND user_id=?2 AND cash>=?3",
+            params![guild, user, price, now],
+        )
+        .unwrap_or(0);
+    if debited == 0 {
+        return CharacterPurchaseOutcome::InsufficientFunds {
+            balance: wallet.cash,
+            price,
+            missing: (price - wallet.cash).max(0),
+        };
+    }
     if let Err(err) = insert_ledger_tx(
         &tx,
         guild,
@@ -1693,8 +1783,19 @@ pub fn purchase_character_offer(
     let _ = tx.execute("INSERT INTO ownership_history(guild_id,character_id,user_id,from_user_id,action,created_at) VALUES (?1,?2,?3,NULL,'claimed',?4)", params![guild, roll.character_id, user, now]);
     let _ = tx.execute("INSERT INTO user_claim_limits(guild_id,user_id,last_claim_at,claims_total) VALUES (?1,?2,?3,1) ON CONFLICT(guild_id,user_id) DO UPDATE SET last_claim_at=?3, claims_total=claims_total+1", params![guild, user, now]);
     let _ = tx.execute(
-        "UPDATE active_rolls SET status='claimed', claimed_by=?2, claimed_at=?3 WHERE roll_id=?1",
-        params![roll_id, user, now],
+        "UPDATE active_rolls SET status=?2, claimed_by=?3, claimed_at=?4 WHERE roll_id=?1 AND status=?5",
+        params![roll_id, ROLL_STATUS_PURCHASED, user, now, ROLL_STATUS_ACTIVE],
+    );
+    // Wszystkie pozostałe aktywne oferty tej samej postaci tracą możliwość zakupu.
+    let _ = tx.execute(
+        "UPDATE active_rolls SET status=?3 WHERE guild_id=?1 AND character_id=?2 AND roll_id<>?4 AND status=?5",
+        params![
+            guild,
+            roll.character_id,
+            ROLL_STATUS_CANCELLED,
+            roll_id,
+            ROLL_STATUS_ACTIVE
+        ],
     );
     let _ = outbox_tx(
         &tx,

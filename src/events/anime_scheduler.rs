@@ -85,8 +85,15 @@ async fn publish_loop(ctx: Context) {
             tokio::time::sleep(Duration::from_secs(15)).await;
             continue;
         }
+        let guard = crate::systems::scheduler::begin("anime_publish", "schedule");
         let result = crate::commands::anime::scheduler_publish(&ctx, None, false).await;
-        if result.status == "success" || result.status == "skipped" {
+        let published = result.status == "success" || result.status == "skipped";
+        guard.finish(if published {
+            Ok(())
+        } else {
+            Err(result.error.clone())
+        });
+        if published {
             retries = 0;
             next_attempt = None;
             gave_up_date = None;
@@ -112,12 +119,17 @@ async fn publish_loop(ctx: Context) {
 async fn auto_update_loop(ctx: Context) {
     tokio::time::sleep(Duration::from_secs(120)).await;
     loop {
-        crate::commands::anime::scheduler_auto_update(&ctx).await;
+        let _ = crate::systems::scheduler::run("anime_update", "schedule", async {
+            crate::commands::anime::scheduler_auto_update(&ctx).await;
+            Ok(())
+        })
+        .await;
         let minutes = crate::state::state()
             .anime
             .settings()
             .update_minutes
             .clamp(5, 1440) as u64;
+        crate::systems::scheduler::set_interval("anime_update", minutes * 60);
         tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
     }
 }
@@ -125,7 +137,11 @@ async fn auto_update_loop(ctx: Context) {
 async fn notifications_loop(ctx: Context) {
     tokio::time::sleep(Duration::from_secs(3 * 60)).await;
     loop {
-        crate::commands::anime::check_notifications(&ctx).await;
+        let _ = crate::systems::scheduler::run("anime_notifications", "schedule", async {
+            crate::commands::anime::check_notifications(&ctx).await;
+            Ok(())
+        })
+        .await;
         tokio::time::sleep(Duration::from_secs(5 * 60)).await;
     }
 }

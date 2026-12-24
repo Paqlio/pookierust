@@ -101,10 +101,12 @@ async fn send_level_up(
     let percent = ((xp as f64 / needed as f64) * 100.0).round() as i64;
     let (name, handle, avatar_url) = member_info(ctx, guild_id, user_id).await;
     let avatar = load_avatar(&avatar_url).await;
+    let render_name = name.clone();
+    let render_handle = handle.clone();
     let png = crate::utils::runtime::render(move || {
         render_rank(
-            &name,
-            &handle,
+            &render_name,
+            &render_handle,
             entry.text_level,
             entry.text_xp,
             entry.voice_level,
@@ -125,8 +127,33 @@ async fn send_level_up(
     } else {
         "kanałów głosowych"
     };
-    let intro = format!(
-        "## `🎉` Awans!\n`🎊`〡<@{user_id}> awansował(a) na **poziom {new_level}** {source}!\n-# Tak trzymaj — kolejny poziom już czeka!"
+    let template = crate::storage::templates::content_or(
+        &guild_id.to_string(),
+        "leveling.level_up",
+        "",
+    );
+    let guild_name = ctx
+        .cache
+        .guild(guild_id)
+        .map(|guild| guild.name.to_string())
+        .unwrap_or_default();
+    let intro = crate::storage::templates::render(
+        &template,
+        &[
+            ("user.mention", &format!("<@{user_id}>")),
+            ("user.id", &user_id.to_string()),
+            ("user.name", &handle),
+            ("user.display_name", &name),
+            ("guild.name", &guild_name),
+            ("level", &new_level.to_string()),
+            ("source", source),
+            ("xp", &xp.to_string()),
+            ("needed", &needed.to_string()),
+            ("percent", &percent.to_string()),
+            ("rank", &ranks[0].to_string()),
+            ("rank_text", &ranks[1].to_string()),
+            ("rank_voice", &ranks[2].to_string()),
+        ],
     );
     let panel = ui::brand("Nowy poziom!")
         .section(avatar_url, intro)

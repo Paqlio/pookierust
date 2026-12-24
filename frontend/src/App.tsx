@@ -11,7 +11,7 @@ const AnalyticsPage = lazy(() => import('./pages/WorkspacePages').then(module =>
 const NotificationsPage = lazy(() => import('./pages/WorkspacePages').then(module => ({ default: module.NotificationsPage })));
 const MembersPage = lazy(() => import('./pages/CommunityPages').then(module => ({ default: module.MembersPage })));
 const LevelingPage = lazy(() => import('./pages/CommunityPages').then(module => ({ default: module.LevelingPage })));
-const CollectionPage = lazy(() => import('./pages/CommunityPages').then(module => ({ default: module.CollectionPage })));
+const CollectionPage = lazy(() => import('./pages/CollectionPage').then(module => ({ default: module.CollectionPage })));
 const EconomyPage = lazy(() => import('./pages/EconomyPage').then(module => ({ default: module.EconomyPage })));
 const ProgressionInventoryPage = lazy(() => import('./pages/ProgressionCorePages').then(module => ({ default: module.ProgressionInventoryPage })));
 const ProgressionItemsPage = lazy(() => import('./pages/ProgressionCorePages').then(module => ({ default: module.ProgressionItemsPage })));
@@ -28,11 +28,13 @@ const AutoModPage = lazy(() => import('./pages/ModerationPages').then(module => 
 const AuditPage = lazy(() => import('./pages/ModerationPages').then(module => ({ default: module.AuditPage })));
 const WorkflowsPage = lazy(() => import('./pages/AutomationPages').then(module => ({ default: module.WorkflowsPage })));
 const CustomCommandsPage = lazy(() => import('./pages/AutomationPages').then(module => ({ default: module.CustomCommandsPage })));
+const CommandsPage = lazy(() => import('./pages/CommandsPage').then(module => ({ default: module.CommandsPage })));
 const ModulesPage = lazy(() => import('./pages/SystemPages').then(module => ({ default: module.ModulesPage })));
 const DiagnosticsPage = lazy(() => import('./pages/SystemPages').then(module => ({ default: module.DiagnosticsPage })));
 const DeveloperPage = lazy(() => import('./pages/SystemPages').then(module => ({ default: module.DeveloperPage })));
 const PermissionsPage = lazy(() => import('./pages/SystemPages').then(module => ({ default: module.PermissionsPage })));
 const ConfigPage = lazy(() => import('./pages/ConfigPage').then(module => ({ default: module.ConfigPage })));
+const TemplatesPage = lazy(() => import('./pages/TemplatesPage').then(module => ({ default: module.TemplatesPage })));
 const AppearancePage = lazy(() => import('./pages/AppearancePage').then(module => ({ default: module.AppearancePage })));
 
 function NotFoundPage() {
@@ -85,8 +87,10 @@ function ProtectedRoutes() {
           <Route path="audit" element={<AuditPage />} />
           <Route path="workflows" element={<WorkflowsPage />} />
           <Route path="custom-commands" element={<CustomCommandsPage />} />
+          <Route path="commands" element={<CommandsPage />} />
           <Route path="modules" element={<ModulesPage />} />
           <Route path="config" element={<ConfigPage />} />
+          <Route path="templates" element={<TemplatesPage />} />
           <Route path="diagnostics" element={<DiagnosticsPage />} />
           <Route path="developer" element={<DeveloperPage />} />
           <Route path="permissions" element={<PermissionsPage />} />

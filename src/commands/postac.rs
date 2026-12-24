@@ -1,12 +1,14 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use futures::future::join_all;
+use sha2::{Digest, Sha256};
+
 use serde_json::{Value, json};
 use serenity::all::{
     ButtonStyle, CommandInteraction, CommandOptionType, ComponentInteraction,
     ComponentInteractionDataKind, Context, CreateCommand, CreateCommandOption,
-    CreateInputText, CreateInteractionResponse, CreateLabel, CreateModal, CreateModalComponent,
+    CreateInputText, CreateLabel, CreateModal, CreateModalComponent,
     CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, GenericChannelId,
     InputTextStyle, LabelComponent, ModalComponent, ModalInteraction, Permissions, UserId,
 };
@@ -18,176 +20,16 @@ use crate::core::{
 };
 use crate::storage::collection::{self, ActiveRoll, CharacterRow, CollectionSettings, LeaderboardRow, TradeRow};
 use crate::ui::{self, card};
-use crate::utils::anilist;
 use crate::utils::interaction::{
-    actor_id, autocomplete_query, component_defer, component_reply_panel, component_update_panel,
-    defer, edit_panel, is_admin, modal_reply_panel, reply_panel, respond_autocomplete, string_option,
-    user_option,
+    actor_id, autocomplete_query, component_defer, component_defer_message, component_reply_panel,
+    component_update_panel, component_update_panel_message, defer, edit_panel, edit_panel_message, is_admin, modal_reply_panel,
+    reply_panel, respond_autocomplete, send_panel_to_channel, string_option, user_option,
 };
 
 const COLLECTION_PREFIX: &str = "col:";
 const TRADE_PREFIX: &str = "trade:";
 const ADMIN_PREFIX: &str = "coladmin:";
 const PAGE_SIZE: usize = 5;
-
-static POOL_REFRESHING: AtomicBool = AtomicBool::new(false);
-
-const CHARACTER_QUERY: &str = r#"
-query ($page: Int, $perPage: Int) {
-  Page(page: $page, perPage: $perPage) {
-    characters(sort: FAVOURITES_DESC) {
-      id
-      name { full native }
-      image { large }
-      description(asHtml: false)
-      favourites
-      gender
-      siteUrl
-      media(perPage: 10, sort: POPULARITY_DESC) {
-        nodes { type isAdult title { english romaji native } }
-      }
-    }
-  }
-}
-"#;
-
-fn text_of(value: &Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .replace(['\r', '\n'], " ")
-        .trim()
-        .to_string()
-}
-
-fn clean_text(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn parse_anilist_character(item: &Value, settings: &CollectionSettings, now: i64) -> Option<CharacterRow> {
-    let id = item.get("id")?.as_i64()?;
-    let names = item.get("name")?;
-    let name = clean_text(&text_of(names, "full"));
-    let name = if name.is_empty() { clean_text(&text_of(names, "native")) } else { name };
-    if name.is_empty() {
-        return None;
-    }
-    let image = text_of(item.get("image")?, "large");
-    if image.is_empty() {
-        return None;
-    }
-    let nodes = item.get("media")?.get("nodes")?.as_array()?;
-    let mut has_anime = false;
-    let mut has_manga = false;
-    let mut series = Vec::new();
-    for node in nodes {
-        if node.get("isAdult").and_then(Value::as_bool).unwrap_or(false) {
-            continue;
-        }
-        let kind = node.get("type").and_then(Value::as_str).unwrap_or("");
-        if kind == "ANIME" {
-            has_anime = true;
-        } else if kind == "MANGA" {
-            has_manga = true;
-        } else {
-            continue;
-        }
-        if let Some(title) = node.get("title") {
-            let title = [text_of(title, "english"), text_of(title, "romaji"), text_of(title, "native")]
-                .into_iter()
-                .find(|value| !value.is_empty());
-            if let Some(title) = title.map(|value| clean_text(&value))
-                && !series.contains(&title)
-            {
-                series.push(title);
-            }
-        }
-    }
-    if !has_anime && !has_manga {
-        return None;
-    }
-    let favourites = item.get("favourites").and_then(Value::as_i64).unwrap_or(0);
-    let rarity = settings.rarity_for(favourites).to_string();
-    let value = settings.value_for(&rarity, favourites);
-    let primary_series = series.first().cloned().unwrap_or_else(|| "Nieznana seria".into());
-    let description = clean_text(&text_of(item, "description"));
-    let site_url = {
-        let raw = text_of(item, "siteUrl");
-        if raw.is_empty() { format!("https://anilist.co/character/{id}") } else { raw }
-    };
-    Some(CharacterRow {
-        character_id: id,
-        name,
-        native_name: clean_text(&text_of(names, "native")),
-        image,
-        site_url,
-        description: description.chars().take(1200).collect(),
-        favourites,
-        gender: clean_text(&text_of(item, "gender")),
-        has_anime,
-        has_manga,
-        series: primary_series,
-        series_json: series.into_iter().take(6).collect(),
-        rarity,
-        value,
-        updated_at: now,
-        blocked: false,
-    })
-}
-
-async fn ensure_pool(settings: &CollectionSettings) -> Result<(), String> {
-    let now = collection::now_epoch();
-    let fresh = collection::character_count() > 0
-        && now - collection::pool_last_refresh() < settings.pool_refresh_hours.max(1) * 3600;
-    if fresh {
-        return Ok(());
-    }
-    if POOL_REFRESHING.swap(true, Ordering::SeqCst) {
-        let started = std::time::Instant::now();
-        while POOL_REFRESHING.load(Ordering::SeqCst) && started.elapsed().as_secs() < 12 {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        }
-        if collection::character_count() > 0 {
-            return Ok(());
-        }
-        return Err("Trwa odświeżanie puli postaci. Spróbuj ponownie za chwilę.".into());
-    }
-    let result = async {
-        let pages = (1..=6).map(|page| {
-            let settings = settings.clone();
-            async move {
-                if let Some(data) = anilist::query(
-                    CHARACTER_QUERY,
-                    json!({ "page": page, "perPage": 50 }),
-                    1800,
-                )
-                .await
-                    && let Some(items) = data
-                        .get("Page")
-                        .and_then(|p| p.get("characters"))
-                        .and_then(Value::as_array)
-                {
-                    return items
-                        .iter()
-                        .filter_map(|item| parse_anilist_character(item, &settings, collection::now_epoch()))
-                        .collect::<Vec<_>>();
-                }
-                Vec::new()
-            }
-        });
-        let batches = join_all(pages).await;
-        let chars: Vec<CharacterRow> = batches.into_iter().flatten().collect();
-        if chars.is_empty() {
-            return Err("AniList nie zwrócił żadnych postaci. Spróbuj ponownie za chwilę.".into());
-        }
-        collection::upsert_characters(&chars)?;
-        Ok(())
-    }
-    .await;
-    POOL_REFRESHING.store(false, Ordering::SeqCst);
-    result
-}
 
 fn admin_component(interaction: &ComponentInteraction) -> bool {
     let perms = interaction
@@ -252,25 +94,184 @@ fn profile_frame_color(guild: &str, user: &str) -> Option<[u8; 3]> {
     crate::storage::progression::active_effects(guild, user)
         .into_iter()
         .find(|(_, t, _, _, _, _)| t == "PROFILE_FRAME")
-        .map(|(_, _, _value, source, _, _)| match source.as_str() {
-            s if s.contains("Złota") || s.contains("Golden") => [245, 158, 11],
-            s if s.contains("Błękitna") || s.contains("Blue") => [59, 130, 246],
-            _ => [236, 72, 153],
+        .map(|(_, _, _value, source, _, _)| {
+            let lower = source.to_lowercase();
+            if lower.contains("złot") || lower.contains("zlot") || lower.contains("gold") {
+                [245, 158, 11]
+            } else if lower.contains("błękit") || lower.contains("blekit") || lower.contains("blue") {
+                [59, 130, 246]
+            } else if lower.contains("szmaragd") || lower.contains("emerald") || lower.contains("green") || lower.contains("ziel") {
+                [34, 197, 94]
+            } else if lower.contains("fiolet") || lower.contains("purple") || lower.contains("violet") {
+                [139, 92, 246]
+            } else if lower.contains("czerw") || lower.contains("rubin") || lower.contains("red") {
+                [239, 68, 68]
+            } else if lower.contains("srebr") || lower.contains("silver") || lower.contains("plat") {
+                [203, 213, 225]
+            } else {
+                [236, 72, 153]
+            }
         })
 }
 
+/// Wersja szablonu karty w kluczu cache — podbij przy każdej zmianie renderera,
+/// aby nie zwrócić grafiki wygenerowanej starym układem.
+pub(crate) const CARD_TEMPLATE_VERSION: &str = "collection-card-v3";
+const CARD_CACHE_TTL_SECONDS: u64 = 600;
+const CARD_CACHE_MAX_ENTRIES: usize = 64;
+
+type CardPngCache = Mutex<HashMap<String, (Instant, Arc<Vec<u8>>)>>;
+
+static CARD_CACHE_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CARD_CACHE_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CARD_CACHE_EVICTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn card_png_cache() -> &'static CardPngCache {
+    static CACHE: OnceLock<CardPngCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn card_cache_get(key: &str) -> Option<Vec<u8>> {
+    let mut guard = card_png_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((created, bytes)) = guard.get(key) {
+        if created.elapsed() < Duration::from_secs(CARD_CACHE_TTL_SECONDS) {
+            CARD_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Some(bytes.as_ref().clone());
+        }
+        guard.remove(key);
+    }
+    CARD_CACHE_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    None
+}
+
+fn card_cache_put(key: String, bytes: Vec<u8>) {
+    let mut guard = card_png_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= CARD_CACHE_MAX_ENTRIES {
+        let now = Instant::now();
+        guard.retain(|_, (created, _)| {
+            now.duration_since(*created) < Duration::from_secs(CARD_CACHE_TTL_SECONDS)
+        });
+        if guard.len() >= CARD_CACHE_MAX_ENTRIES
+            && let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, (created, _))| *created)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest);
+            CARD_CACHE_EVICTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    guard.insert(key, (Instant::now(), Arc::new(bytes)));
+}
+
+pub(crate) fn clear_card_cache() -> usize {
+    let mut guard = card_png_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let cleared = guard.len();
+    guard.clear();
+    cleared
+}
+
+pub(crate) fn card_cache_stats() -> Value {
+    let entries = card_png_cache()
+        .lock()
+        .map(|guard| guard.len())
+        .unwrap_or(0);
+    json!({
+        "entries": entries,
+        "maxEntries": CARD_CACHE_MAX_ENTRIES,
+        "ttlSeconds": CARD_CACHE_TTL_SECONDS,
+        "templateVersion": CARD_TEMPLATE_VERSION,
+        "hits": CARD_CACHE_HITS.load(std::sync::atomic::Ordering::Relaxed),
+        "misses": CARD_CACHE_MISSES.load(std::sync::atomic::Ordering::Relaxed),
+        "evictions": CARD_CACHE_EVICTIONS.load(std::sync::atomic::Ordering::Relaxed),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn card_cache_key(
+    guild_id: &str,
+    ch: &CharacterRow,
+    status: &str,
+    owner_name: Option<&str>,
+    owner_avatar_url: Option<&str>,
+    frame: Option<[u8; 3]>,
+    style: &collection::CardStyle,
+    brand: &str,
+) -> String {
+    let style_json = serde_json::to_string(style).unwrap_or_default();
+    let frame_text = frame
+        .map(|f| format!("{}, {}, {}", f[0], f[1], f[2]))
+        .unwrap_or_default();
+    let raw = format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        CARD_TEMPLATE_VERSION,
+        guild_id,
+        ch.character_id,
+        ch.name,
+        ch.native_name,
+        ch.series,
+        ch.rarity,
+        ch.value,
+        ch.favourites,
+        ch.image,
+        status,
+        owner_name.unwrap_or(""),
+        owner_avatar_url.unwrap_or(""),
+        frame_text,
+        brand,
+        ch.has_anime,
+        style_json
+    );
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+#[derive(Clone, Debug, Default)]
+struct RenderedCard {
+    png: Option<Vec<u8>>,
+    cache_hit: bool,
+    image_ms: u64,
+    render_ms: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn render_card_png(
+    guild_id: &str,
     ch: &CharacterRow,
     status: &str,
     owner_name: Option<String>,
     owner_avatar_url: Option<String>,
     frame: Option<[u8; 3]>,
-) -> Option<Vec<u8>> {
+) -> RenderedCard {
+    let settings = collection::get_settings(guild_id);
+    let style = settings.card_style.sanitized();
+    let brand = crate::ui::brand_name();
+    let key = card_cache_key(
+        guild_id,
+        ch,
+        status,
+        owner_name.as_deref(),
+        owner_avatar_url.as_deref(),
+        frame,
+        &style,
+        &brand,
+    );
+    if let Some(cached) = card_cache_get(&key) {
+        return RenderedCard {
+            png: Some(cached),
+            cache_hit: true,
+            image_ms: 0,
+            render_ms: 0,
+        };
+    }
+    let image_started = Instant::now();
     let image = crate::utils::images::load(&ch.image).await;
-    let owner_avatar = match owner_avatar_url {
-        Some(url) if !url.is_empty() => crate::utils::images::load_avatar(&url).await,
+    let owner_avatar = match owner_avatar_url.as_deref() {
+        Some(url) if !url.is_empty() => crate::utils::images::load_avatar(url).await,
         _ => None,
     };
+    let image_ms = image_started.elapsed().as_millis() as u64;
     let name = ch.name.clone();
     let native = ch.native_name.clone();
     let series = ch.series.clone();
@@ -280,8 +281,9 @@ async fn render_card_png(
     let value = ch.value;
     let character_id = ch.character_id.max(0) as u64;
     let status = status.to_string();
-    crate::utils::runtime::render(move || {
-        card::render_collection_card_framed(
+    let render_started = Instant::now();
+    let png = crate::utils::runtime::render(move || {
+        card::render_collection_card_styled(
             &name,
             &native,
             &series,
@@ -295,18 +297,264 @@ async fn render_card_png(
             owner_avatar.as_deref(),
             image.as_ref(),
             frame,
+            &style,
+            &brand,
         )
     })
-    .await
+    .await;
+    let render_ms = render_started.elapsed().as_millis() as u64;
+    if let Some(bytes) = png.as_ref() {
+        card_cache_put(key, bytes.clone());
+    }
+    RenderedCard {
+        png,
+        cache_hit: false,
+        image_ms,
+        render_ms,
+    }
 }
 
 fn status_label(rack: &ActiveRoll, owned: bool, viewer_is_owner: bool, expired: bool) -> String {
     if owned {
-        if viewer_is_owner { "TWOJA KOLEKCJA".into() } else { "ZAJĘTA".into() }
-    } else if expired || rack.status == "expired" {
+        if viewer_is_owner {
+            "TWOJA KOLEKCJA".into()
+        } else {
+            "ZAJĘTA".into()
+        }
+    } else if rack.status == collection::ROLL_STATUS_CANCELLED {
+        "ANULOWANA".into()
+    } else if expired || rack.status == collection::ROLL_STATUS_EXPIRED {
         "WYGASŁA".into()
+    } else if rack.status == collection::ROLL_STATUS_PURCHASED {
+        "SPRZEDANA".into()
     } else {
         "DOSTĘPNA".into()
+    }
+}
+
+#[derive(Clone, Debug)]
+enum RollFailure {
+    Cooldown {
+        next_at: i64,
+        remaining_seconds: i64,
+    },
+    LimitReached {
+        used: i64,
+        max: i64,
+        reset_at: i64,
+    },
+    ActiveLimit {
+        current: i64,
+        max: i64,
+    },
+    ChannelDisabled,
+    PoolUnavailable(String),
+    AniListUnavailable(String),
+    Blocked,
+    Validation(String),
+    Technical(String),
+}
+
+impl From<collection::RollError> for RollFailure {
+    fn from(error: collection::RollError) -> Self {
+        match error {
+            collection::RollError::Blocked => Self::Blocked,
+            collection::RollError::Cooldown {
+                next_at,
+                remaining_seconds,
+            } => Self::Cooldown {
+                next_at,
+                remaining_seconds,
+            },
+            collection::RollError::LimitReached {
+                used,
+                max,
+                reset_at,
+            } => Self::LimitReached {
+                used,
+                max,
+                reset_at,
+            },
+            collection::RollError::ActiveLimit { current, max } => {
+                Self::ActiveLimit { current, max }
+            }
+            collection::RollError::Database(err) => Self::Technical(err),
+        }
+    }
+}
+
+impl RollFailure {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Cooldown { .. } => "cooldown",
+            Self::LimitReached { .. } => "limit_reached",
+            Self::ActiveLimit { .. } => "active_limit",
+            Self::ChannelDisabled => "channel_disabled",
+            Self::PoolUnavailable(_) => "pool_unavailable",
+            Self::AniListUnavailable(_) => "anilist_unavailable",
+            Self::Blocked => "blocked",
+            Self::Validation(_) => "validation",
+            Self::Technical(_) => "technical",
+        }
+    }
+
+    fn log_message(&self) -> String {
+        match self {
+            Self::Cooldown {
+                next_at,
+                remaining_seconds,
+            } => format!("cooldown next_at={next_at} remaining={remaining_seconds}s"),
+            Self::LimitReached {
+                used,
+                max,
+                reset_at,
+            } => format!("limit {used}/{max} reset_at={reset_at}"),
+            Self::ActiveLimit { current, max } => format!("active cards {current}/{max}"),
+            Self::ChannelDisabled => "channel disabled".into(),
+            Self::PoolUnavailable(msg) => msg.clone(),
+            Self::AniListUnavailable(msg) => msg.clone(),
+            Self::Blocked => "user blocked".into(),
+            Self::Validation(msg) => msg.clone(),
+            Self::Technical(msg) => msg.clone(),
+        }
+    }
+
+    fn is_technical(&self) -> bool {
+        matches!(self, Self::Technical(_))
+    }
+}
+
+fn roll_failure_panel(failure: &RollFailure) -> ui::Panel {
+    match failure {
+        RollFailure::Cooldown {
+            next_at,
+            remaining_seconds,
+        } => {
+            let remaining = (*remaining_seconds).max(1);
+            ui::warn("Losowanie na cooldownie")
+                .text(format!(
+                    "`⏳`〡Kolejne losowanie będzie możliwe <t:{}:R> — pozostało **{} s**.\n-# Dokładny czas: <t:{}:t>",
+                    next_at, remaining, next_at
+                ))
+        }
+        RollFailure::LimitReached {
+            used,
+            max,
+            reset_at,
+        } => ui::warn("Wyczerpany limit losowań").text(format!(
+            "`🎯`〡Wykorzystano limit losowań **{}/{}**.\nLimit odnowi się <t:{}:R>.",
+            used, max, reset_at
+        )),
+        RollFailure::ActiveLimit { current, max } => ui::warn("Limit aktywnych kart").text(format!(
+            "`🃏`〡Masz już **{}/{}** aktywnych losowań.\nPoczekaj, aż któraś karta wygaśnie lub kup jedną z postaci — nowe losowanie nie unieważnia poprzednich kart.",
+            current, max
+        )),
+        RollFailure::ChannelDisabled => ui::warn("Losowanie wyłączone na tym kanale")
+            .text("`🚫`〡Losowanie postaci jest wyłączone na tym kanale."),
+        RollFailure::PoolUnavailable(message) => ui::warn("Brak postaci w wybranej puli")
+            .text(format!("`🎲`〡{message}")),
+        RollFailure::AniListUnavailable(message) => ui::warn("AniList chwilowo niedostępny")
+            .text(format!(
+                "`🌐`〡Nie udało się pobrać danych z AniList: {message}\n-# Spróbuj ponownie za chwilę."
+            )),
+        RollFailure::Blocked => ui::warn("Brak dostępu do losowań")
+            .text("`⛔`〡Jesteś zablokowany w systemie kolekcjonerskim."),
+        RollFailure::Validation(message) => ui::warn("Losowanie niedostępne")
+            .text(format!("`⚙️`〡Konfiguracja losowań wymaga uwagi: {message}")),
+        RollFailure::Technical(_) => ui::error("Rzeczywisty błąd techniczny losowania")
+            .text("`🛠️`〡Nie udało się przetworzyć losowania. Limit nie został pobrany.\n-# Spróbuj ponownie; jeśli błąd się powtarza, sprawdź Diagnostics → Anime Collection."),
+    }
+}
+
+fn purchase_outcome_panel(
+    guild_id: &str,
+    outcome: &crate::storage::economy::CharacterPurchaseOutcome,
+    viewer_id: &str,
+) -> (ui::Panel, bool) {
+    use crate::storage::economy::CharacterPurchaseOutcome as Outcome;
+    let econ = crate::storage::economy::get_settings(guild_id);
+    match outcome {
+        Outcome::Bought { character, price, balance_after } => (
+            ui::success("Zakup zakończony").text(format!(
+                "`✨`〡**{}** trafia do Twojej kolekcji za **{}**.\n-# Saldo po zakupie: **{}**",
+                character.name,
+                econ.format_money(*price),
+                econ.format_money(*balance_after)
+            )),
+            false,
+        ),
+        Outcome::AlreadyOwned { owner_id } => {
+            if owner_id == viewer_id {
+                (
+                    ui::success("To już Twoja postać").text("`💞`〡Masz tę postać w swojej kolekcji."),
+                    false,
+                )
+            } else {
+                (
+                    ui::warn("Postać posiada właściciela").text(format!(
+                        "`👤`〡Ta postać należy już do <@{owner_id}>. Nie pobrano żadnych środków."
+                    )),
+                    false,
+                )
+            }
+        }
+        Outcome::Expired => (
+            ui::warn("Oferta wygasła").text(format!(
+                "`⌛`〡Ta karta losowania wygasła <t:{}:R>. Postać wróciła do puli — użyj przycisku „Losuj ponownie” lub `/losuj`.",
+                collection::now_epoch()
+            )),
+            false,
+        ),
+        Outcome::AlreadyClaimed => (
+            ui::warn("Oferta nie jest już aktywna")
+                .text("`🃏`〡Ta karta została już kupiona lub anulowana. Nie pobrano żadnych środków."),
+            false,
+        ),
+        Outcome::PriorityLocked { until } => (
+            ui::warn("Karta jest jeszcze zarezerwowana").text(format!(
+                "`🔒`〡Osoba losująca ma pierwszeństwo do <t:{until}:R>. Spróbuj ponownie po tym czasie."
+            )),
+            false,
+        ),
+        Outcome::RollerOnly => (
+            ui::warn("Tylko autor losowania może kupić postać")
+                .text("`🎲`〡Ta karta jest zarezerwowana wyłącznie dla osoby, która ją wylosowała."),
+            false,
+        ),
+        Outcome::LimitCooldown { next_at } => {
+            let now = collection::now_epoch();
+            let remaining = (*next_at - now).max(1);
+            (
+                ui::warn("Limit zakupów").text(format!(
+                    "`🛒`〡Następny zakup postaci będzie możliwy <t:{}:R> — pozostało **{} s**.",
+                    next_at, remaining
+                )),
+                false,
+            )
+        }
+        Outcome::InsufficientFunds {
+            balance,
+            price,
+            missing,
+        } => (
+            ui::warn("Brak środków").text(format!(
+                "`💰`〡Cena oferty: **{}** • Twoje saldo: **{}** • brakuje **{}**.\n-# Nie pobrano żadnych środków. Zarabiaj przez aktywność, `/daily`, poziomy i osiągnięcia.",
+                econ.format_money(*price),
+                econ.format_money(*balance),
+                econ.format_money(*missing)
+            )),
+            false,
+        ),
+        Outcome::Blocked => (
+            ui::warn("Brak dostępu")
+                .text("`⛔`〡Jesteś zablokowany w systemie kolekcjonerskim."),
+            false,
+        ),
+        Outcome::Error(_) => (
+            ui::error("Rzeczywisty błąd techniczny zakupu")
+                .text("`🛠️`〡Nie udało się bezpiecznie zrealizować zakupu. Saldo, kolekcja i karta nie zostały zmienione.\n-# Spróbuj ponownie; jeśli błąd się powtarza, sprawdź Diagnostics."),
+            true,
+        ),
     }
 }
 
@@ -323,9 +571,12 @@ async fn build_roll_panel(
     let owner = collection::owner_of(&roll.guild_id, roll.character_id);
     let owner_id = owner.as_ref().map(|(id, _, _, _)| id.clone());
     let viewer_owned = owner_id.as_deref() == Some(viewer_id.to_string().as_str());
-    let expired = roll.status == "claimed"
-        || roll.status == "expired"
-        || now >= roll.expires_at;
+    let expired = matches!(
+        roll.status.as_str(),
+        collection::ROLL_STATUS_EXPIRED
+            | collection::ROLL_STATUS_CANCELLED
+            | collection::ROLL_STATUS_PURCHASED
+    ) || (roll.status == collection::ROLL_STATUS_ACTIVE && now >= roll.expires_at);
     let status_text = status_label(roll, owner.is_some(), viewer_owned, expired);
 
     let (owner_name, owner_avatar_url) = match owner_id.as_deref() {
@@ -337,34 +588,82 @@ async fn build_roll_panel(
     };
     let png = match png {
         Some(png) => Some(png),
-        None => render_card_png(ch, &status_text, owner_name, owner_avatar_url, profile_frame_color(&roll.guild_id, &viewer_id.to_string())).await,
+        None => {
+            render_card_png(
+                &roll.guild_id,
+                ch,
+                &status_text,
+                owner_name,
+                owner_avatar_url,
+                profile_frame_color(&roll.guild_id, &viewer_id.to_string()),
+            )
+            .await
+            .png
+        }
     };
 
-    let limits = collection::limits_info(&roll.guild_id, &viewer_id.to_string(), settings, now);
-    let (_, _, total_rolls) = collection::pity_state(&roll.guild_id, &viewer_id.to_string());
+    // Nagłówek + pełna wygenerowana karta graficzna (galeria PNG), a wszystkie
+    // dynamiczne informacje (saldo, limity, cooldown, wygaśnięcie) pod grafiką.
+    let short_id: String = roll.roll_id.chars().take(8).collect();
+    let mut panel = ui::brand("Losowanie postaci").text(format!(
+        "## {}\n-# {} • karta `{short_id}`",
+        ch.name,
+        rarity_badge(&ch.rarity)
+    ));
+    if let Some(png) = png {
+        panel = panel.gallery_bytes("postac.png", png);
+    } else if !ch.image.is_empty() {
+        panel = panel.image(ch.image.clone());
+    }
+
+    let viewer_key = viewer_id.to_string();
+    let limits = collection::limits_info(&roll.guild_id, &viewer_key, settings, now);
+    let active_cards = collection::active_roll_count(&roll.guild_id, &viewer_key, now);
+    let active_limit_label = if settings.max_active_rolls_enabled && settings.max_active_rolls > 0 {
+        format!("{active_cards}/{}", settings.max_active_rolls)
+    } else {
+        format!("{active_cards}/bez limitu")
+    };
+    let (_, _, total_rolls) = collection::pity_state(&roll.guild_id, &viewer_key);
     let (pity_epic, pity_legendary, _) = collection::pity_state(&roll.guild_id, &roll.user_id);
-    let mut panel = ui::brand("Losowanie postaci")
-        .text(format!(
-            "`🎲`〡**{}** — {}\n-# Losowanie wygasa <t:{}:R> (<t:{}:t>)",
-            ch.name,
-            rarity_badge(&ch.rarity),
-            roll.expires_at,
-            roll.expires_at
-        ))
-        .field(
-            "`🎯`〡Limity losowań",
-            format!(
-                "pozostało **{}/{}** • odnowienie <t:{}:R>\n-# Pity: Epic+ {}/{} • Legendarna {}/{} • łącznie {} losowań",
-                limits.remaining,
-                limits.max,
-                limits.reset_at,
-                pity_epic,
-                settings.pity_epic,
-                pity_legendary,
-                settings.pity_legendary,
-                total_rolls
-            ),
-        );
+    let expiry_text = match roll.status.as_str() {
+        collection::ROLL_STATUS_PURCHASED => "Karta została kupiona.".to_string(),
+        collection::ROLL_STATUS_CANCELLED => "Oferta została anulowana.".to_string(),
+        collection::ROLL_STATUS_EXPIRED => format!(
+            "Losowanie wygasło <t:{}:R> (<t:{}:t>).",
+            roll.expires_at, roll.expires_at
+        ),
+        _ if now >= roll.expires_at => format!(
+            "Losowanie wygasło <t:{}:R> (<t:{}:t>).",
+            roll.expires_at, roll.expires_at
+        ),
+        _ => format!(
+            "Losowanie wygasa <t:{}:R> (<t:{}:t>).",
+            roll.expires_at, roll.expires_at
+        ),
+    };
+    panel = panel.text(format!("`⏳`〡{expiry_text}"));
+    let mut limits_text = format!(
+        "pozostało **{}/{}** • odnowienie <t:{}:R>\n-# Aktywne karty: **{}** • Pity: Epic+ {}/{} • Legendarna {}/{} • łącznie {} losowań",
+        limits.remaining,
+        limits.max,
+        limits.reset_at,
+        active_limit_label,
+        pity_epic,
+        settings.pity_epic,
+        pity_legendary,
+        settings.pity_legendary,
+        total_rolls
+    );
+    if limits.cooldown_until > now {
+        let remaining = limits.cooldown_until - now;
+        limits_text.push_str(&format!(
+            "\n-# Następne losowanie: <t:{}:R> (za {} s)",
+            limits.cooldown_until, remaining
+        ));
+    }
+    panel = panel.field("`🎯`〡Limity losowań", limits_text);
+
     let wishlist_fans = collection::wishlist_fans(&roll.guild_id, ch.character_id);
     if !wishlist_fans.is_empty() {
         let mentions = wishlist_fans
@@ -375,11 +674,6 @@ async fn build_roll_panel(
             .join(", ");
         panel = panel.text(format!("`💫`〡**Na liście życzeń:** {mentions}"));
     }
-    if let Some(png) = png {
-        panel = panel.gallery_bytes("postac.png", png);
-    } else if !ch.image.is_empty() {
-        panel = panel.image(ch.image.clone());
-    }
 
     let econ = crate::storage::economy::get_settings(&roll.guild_id);
     let price = if roll.price > 0 {
@@ -387,7 +681,7 @@ async fn build_roll_panel(
     } else {
         crate::storage::economy::character_price(&roll.guild_id, ch).0
     };
-    let buyer_balance = crate::storage::economy::get_balance(&roll.guild_id, &viewer_id.to_string());
+    let buyer_balance = crate::storage::economy::get_balance(&roll.guild_id, &viewer_key);
     let buyer_after = buyer_balance - price;
     let affordable = buyer_balance >= price;
     if let Some((owner_id, claimed_at, tradeable, _)) = owner.as_ref() {
@@ -416,7 +710,7 @@ async fn build_roll_panel(
             );
         }
     } else if expired {
-        panel = panel.text("`⌛`〡Losowanie wygasło — postać wróciła do puli.");
+        panel = panel.text("`⌛`〡Losowanie nie jest już aktywne — postać wróciła do puli.");
     } else {
         let priority_note = match settings.claim_mode.as_str() {
             "roller_only" => "Tylko autor losowania może przejąć tę kartę.".to_string(),
@@ -427,7 +721,8 @@ async fn build_roll_panel(
             _ => format!("Karta zarezerwowana dla <@{}> do <t:{}:t>.", roll.user_id, roll.priority_until),
         };
         let claim_note = if limits.claim_next_at > now {
-            format!("Następny zakup z losowania: <t:{}:R>", limits.claim_next_at)
+            let remaining = limits.claim_next_at - now;
+            format!("Następny zakup z losowania: <t:{}:R> (za {} s)", limits.claim_next_at, remaining)
         } else {
             "Możesz teraz kupić postać.".to_string()
         };
@@ -454,7 +749,7 @@ async fn build_roll_panel(
 
     let roll_id = roll.roll_id.as_str();
     let mut buttons = Vec::new();
-    if owner.is_none() && !expired {
+    if owner.is_none() && !expired && roll.status == collection::ROLL_STATUS_ACTIVE {
         let claim_available = limits.claim_next_at <= now && affordable;
         let label = if limits.claim_next_at > now {
             "Limit zakupów".to_string()
@@ -498,53 +793,137 @@ async fn build_roll_panel(
         buttons.push(ui::link_button(ch.site_url.clone(), "AniList"));
         buttons
     });
-    panel.footer()
+    panel
 }
 
-async fn generate_roll(
+#[derive(Clone, Debug)]
+struct RollTrace {
+    guild_id: String,
+    user_id: String,
+    interaction_id: u64,
+    roll_id: String,
+    character_id: i64,
+    rarity: String,
+    eligibility_ms: u64,
+    db_read_ms: u64,
+    selection_ms: u64,
+    image_ms: u64,
+    render_ms: u64,
+    cache_hit: bool,
+    metrics: collection::SelectionMetrics,
+}
+
+fn finish_roll_trace(trace: &RollTrace, ack_ms: u64, response_ms: u64, total_ms: u64) {
+    tracing::debug!(
+        target: "collection",
+        component = "randomization",
+        interaction_id = trace.interaction_id,
+        roll_id = %trace.roll_id,
+        guild_id = %trace.guild_id,
+        user_id = %trace.user_id,
+        character_id = trace.character_id,
+        rarity = %trace.rarity,
+        pool_initial = trace.metrics.initial_pool,
+        pool_filtered = trace.metrics.filtered_pool,
+        excluded_history = trace.metrics.excluded_history,
+        excluded_active = trace.metrics.excluded_active,
+        excluded_own = trace.metrics.excluded_own,
+        excluded_others = trace.metrics.excluded_others,
+        fallback = trace.metrics.fallback.as_deref().unwrap_or(""),
+        rarity_fallback = trace.metrics.rarity_fallback.as_deref().unwrap_or(""),
+        history_window = trace.metrics.history_window,
+        cache_hit = trace.cache_hit,
+        ack_ms,
+        eligibility_ms = trace.eligibility_ms,
+        db_read_ms = trace.db_read_ms,
+        selection_ms = trace.selection_ms,
+        image_ms = trace.image_ms,
+        render_ms = trace.render_ms,
+        response_ms,
+        total_ms,
+        "roll completed"
+    );
+    collection::record_roll_timing(collection::RollTimingEntry {
+        at: collection::now_epoch(),
+        guild_id: trace.guild_id.clone(),
+        user_id: trace.user_id.clone(),
+        interaction_id: trace.interaction_id,
+        roll_id: trace.roll_id.clone(),
+        character_id: trace.character_id,
+        rarity: trace.rarity.clone(),
+        ack_ms,
+        eligibility_ms: trace.eligibility_ms,
+        db_read_ms: trace.db_read_ms,
+        selection_ms: trace.selection_ms,
+        image_ms: trace.image_ms,
+        render_ms: trace.render_ms,
+        response_ms,
+        total_ms,
+        cache_hit: trace.cache_hit,
+        pool_initial: trace.metrics.initial_pool,
+        pool_filtered: trace.metrics.filtered_pool,
+        excluded_history: trace.metrics.excluded_history,
+        excluded_active: trace.metrics.excluded_active,
+        excluded_own: trace.metrics.excluded_own,
+        excluded_others: trace.metrics.excluded_others,
+        fallback: trace.metrics.fallback.clone(),
+        rarity_fallback: trace.metrics.rarity_fallback.clone(),
+        history_window: trace.metrics.history_window,
+    });
+}
+
+async fn generate_roll_inner(
     ctx: &Context,
     guild_id: u64,
     channel_id: u64,
     user_id: u64,
     filter_type: &str,
-    replace_roll_id: Option<&str>,
-) -> Result<(ActiveRoll, CharacterRow, ui::Panel), String> {
+    interaction_id: u64,
+) -> Result<(ActiveRoll, CharacterRow, ui::Panel, RollTrace), RollFailure> {
     let guild_key = guild_id.to_string();
     let _ = collection::migrate_guild(&guild_key);
     let settings = collection::get_settings(&guild_key);
+    let eligibility_started = Instant::now();
     let issues = settings.validate();
     if !issues.is_empty() {
-        return Err(issues.join(" "));
+        return Err(RollFailure::Validation(issues.join(" ")));
     }
     if !channel_allowed(&settings, channel_id) {
-        return Err("Losowanie jest wyłączone na tym kanale.".into());
+        return Err(RollFailure::ChannelDisabled);
     }
-    ensure_pool(&settings).await?;
     let user_key = user_id.to_string();
     let now = collection::now_epoch();
-    let limits = collection::limits_info(&guild_key, &user_key, &settings, now);
-    if limits.remaining <= 0 {
-        return Err(format!(
-            "Wykorzystano limit losowań (**{}/{}**). Odnowienie <t:{}:R>.",
-            limits.used, limits.max, limits.reset_at
-        ));
-    }
-    if limits.cooldown_until > now {
-        return Err(format!(
-            "Poczekaj chwilę — kolejne losowanie o <t:{}:R>.",
-            limits.cooldown_until
-        ));
-    }
+    // Wstępna weryfikacja (te same reguły co w transakcji create_roll).
+    collection::check_roll_eligibility(&guild_key, &user_key, &settings, now)?;
+    let eligibility_ms = eligibility_started.elapsed().as_millis() as u64;
+    crate::systems::anime_pool::ensure_pool(&settings)
+        .await
+        .map_err(RollFailure::AniListUnavailable)?;
+    let now = collection::now_epoch();
     let (epic_counter, legendary_counter, _) = collection::pity_state(&guild_key, &user_key);
-    let available = collection::rarity_available_counts(&guild_key, filter_type, &settings);
-    let Some(rarity) = collection::pick_rarity(&settings, epic_counter, legendary_counter, &available)
-    else {
-        return Err("Brak postaci w wybranej puli. Spróbuj innego typu losowania.".into());
+    // ThreadRng nie jest Send - generator żyje tylko w tym bloku, przed awaitami.
+    let selection = {
+        let mut rng = rand::rng();
+        collection::select_roll_character(
+            &guild_key,
+            &user_key,
+            filter_type,
+            &settings,
+            epic_counter,
+            legendary_counter,
+            now,
+            &mut rng,
+        )
     };
-    let Some(character) = collection::candidate_for_rarity(&guild_key, rarity, filter_type, &settings)
-    else {
-        return Err("Brak postaci w wybranej puli dla tej rzadkości.".into());
+    let Some(selection) = selection else {
+        return Err(RollFailure::PoolUnavailable(
+            "Brak dostępnych postaci spełniających filtry (pula, historia, aktywne oferty lub wykluczenia). Spróbuj innego typu losowania albo zmień ustawienia ochrony przed powtórzeniami."
+                .into(),
+        ));
     };
+    let character = selection.character;
+    let rarity = selection.rarity;
+    let metrics = selection.metrics;
     let roll_id = uuid::Uuid::new_v4().simple().to_string();
     let expiry = now + settings.card_ttl_seconds;
     let priority_until = if settings.claim_mode == "priority" {
@@ -564,7 +943,7 @@ async fn generate_roll(
         created_at: now,
         expires_at: expiry,
         priority_until,
-        status: "open".into(),
+        status: collection::ROLL_STATUS_ACTIVE.into(),
         claimed_by: None,
         claimed_at: None,
         message_id: None,
@@ -580,7 +959,17 @@ async fn generate_roll(
         None => (None, None),
     };
     let status = if owner.is_some() { "ZAJĘTA" } else { "DOSTĘPNA" };
-    let png = render_card_png(&character, status, owner_info.0, owner_info.1, profile_frame_color(&guild_key, &user_key)).await;
+    let rendered = render_card_png(
+        &guild_key,
+        &character,
+        status,
+        owner_info.0,
+        owner_info.1,
+        profile_frame_color(&guild_key, &user_key),
+    )
+    .await;
+    let fallback_text = metrics.fallback.clone().unwrap_or_default();
+    let rarity_fallback_text = metrics.rarity_fallback.clone().unwrap_or_default();
     collection::create_roll(
         collection::CreateRollRequest {
             roll_id: &roll_id,
@@ -591,9 +980,11 @@ async fn generate_roll(
             rarity,
             filter_type,
             settings: &settings,
-            replace_roll_id,
             price,
             price_version,
+            fallback: &fallback_text,
+            rarity_fallback: &rarity_fallback_text,
+            history_window: metrics.history_window,
         },
         now,
     )?;
@@ -606,9 +997,61 @@ async fn generate_roll(
         &format!("roll:{guild_key}:{user_key}:{roll_id}"),
         now,
     );
-    let _ = (ctx, draft.expires_at);
-    let panel = build_roll_panel(ctx, &draft, &character, user_id, &settings, png).await;
-    Ok((draft, character, panel))
+    let panel = build_roll_panel(ctx, &draft, &character, user_id, &settings, rendered.png.clone()).await;
+    let trace = RollTrace {
+        guild_id: guild_key,
+        user_id: user_key,
+        interaction_id,
+        roll_id,
+        character_id: character.character_id,
+        rarity: rarity.to_string(),
+        eligibility_ms,
+        db_read_ms: metrics.db_read_us / 1000,
+        selection_ms: metrics.selection_us / 1000,
+        image_ms: rendered.image_ms,
+        render_ms: rendered.render_ms,
+        cache_hit: rendered.cache_hit,
+        metrics,
+    };
+    Ok((draft, character, panel, trace))
+}
+
+async fn generate_roll(
+    ctx: &Context,
+    guild_id: u64,
+    channel_id: u64,
+    user_id: u64,
+    filter_type: &str,
+    interaction_id: u64,
+) -> Result<(ActiveRoll, CharacterRow, ui::Panel, RollTrace), RollFailure> {
+    let guild_key = guild_id.to_string();
+    let user_key = user_id.to_string();
+    let result =
+        generate_roll_inner(ctx, guild_id, channel_id, user_id, filter_type, interaction_id).await;
+    if let Err(failure) = &result {
+        let message = failure.log_message();
+        collection::record_roll_error(&guild_key, &user_key, failure.kind(), &message);
+        if failure.is_technical() {
+            tracing::error!(
+                target: "collection",
+                guild_id,
+                user_id,
+                kind = failure.kind(),
+                error = %message,
+                "technical roll failure"
+            );
+        } else {
+            tracing::info!(
+                target: "collection",
+                guild_id,
+                user_id,
+                kind = failure.kind(),
+                detail = %message,
+                "roll rejected by game rule"
+            );
+        }
+    }
+    result
 }
 
 struct LosujCommand;
@@ -630,16 +1073,73 @@ impl SlashCommand for LosujCommand {
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let Some(guild_id) = command.guild_id else {
-                reply_panel(ctx, command, ui::error("Brak serwera").footer(), true).await;
+                reply_panel(ctx, command, ui::error("Brak serwera"), true).await;
                 return;
             };
+            let guild_key = guild_id.get().to_string();
+            let user_key = actor_id(command).get().to_string();
+            let _ = collection::migrate_guild(&guild_key);
+            let settings = collection::get_settings(&guild_key);
             let filter = string_option(command, "typ").unwrap_or_else(|| "all".into());
+            let issues = settings.validate();
+            if !issues.is_empty() {
+                let failure = RollFailure::Validation(issues.join(" "));
+                collection::record_roll_error(&guild_key, &user_key, failure.kind(), &failure.log_message());
+                reply_panel(ctx, command, roll_failure_panel(&failure), settings.ephemeral_errors).await;
+                return;
+            }
+            if !channel_allowed(&settings, command.channel_id.get()) {
+                let failure = RollFailure::ChannelDisabled;
+                collection::record_roll_error(&guild_key, &user_key, failure.kind(), &failure.log_message());
+                reply_panel(ctx, command, roll_failure_panel(&failure), settings.ephemeral_errors).await;
+                return;
+            }
+            let now = collection::now_epoch();
+            if let Err(error) = collection::check_roll_eligibility(&guild_key, &user_key, &settings, now) {
+                let failure: RollFailure = error.into();
+                collection::record_roll_error(&guild_key, &user_key, failure.kind(), &failure.log_message());
+                reply_panel(ctx, command, roll_failure_panel(&failure), settings.ephemeral_errors).await;
+                return;
+            }
+            let operation_started = Instant::now();
+            let ack_started = Instant::now();
             defer(ctx, command, false).await;
-            match generate_roll(ctx, guild_id.get(), command.channel_id.get(), actor_id(command).get(), &filter, None).await {
-                Ok((_, _, panel)) => edit_panel(ctx, command, panel).await,
-                Err(message) => {
-                    let panel = ui::warn("Nie udało się wylosować").text(message).footer();
+            let ack_ms = ack_started.elapsed().as_millis() as u64;
+            if !crate::utils::responder::is_acknowledged(command.id.get()) {
+                return;
+            }
+            match generate_roll(
+                ctx,
+                guild_id.get(),
+                command.channel_id.get(),
+                actor_id(command).get(),
+                &filter,
+                command.id.get(),
+            )
+            .await
+            {
+                Ok((roll, _, panel, trace)) => {
+                    let response_started = Instant::now();
+                    if let Some(message) = edit_panel_message(ctx, command, panel).await {
+                        let _ = collection::set_roll_message(&roll.roll_id, &message.id.to_string());
+                    }
+                    let response_ms = response_started.elapsed().as_millis() as u64;
+                    let total_ms = operation_started.elapsed().as_millis() as u64;
+                    finish_roll_trace(&trace, ack_ms, response_ms, total_ms);
+                }
+                Err(failure) => {
+                    let response_started = Instant::now();
+                    let panel = roll_failure_panel(&failure);
                     edit_panel(ctx, command, panel).await;
+                    tracing::warn!(
+                        target: "collection",
+                        interaction_id = command.id.get(),
+                        ack_ms,
+                        response_ms = response_started.elapsed().as_millis() as u64,
+                        total_ms = operation_started.elapsed().as_millis() as u64,
+                        kind = failure.kind(),
+                        "roll failed after defer"
+                    );
                 }
             }
         })
@@ -871,7 +1371,9 @@ async fn profile_panel(
     };
     let frame = profile_frame_color(&guild_key, &viewer_key);
     let png = if with_card {
-        render_card_png(&ch, status, owner_info.0.clone(), owner_info.1.clone(), frame).await
+        render_card_png(&guild_key, &ch, status, owner_info.0.clone(), owner_info.1.clone(), frame)
+            .await
+            .png
     } else {
         None
     };
@@ -1592,89 +2094,156 @@ inventory::submit! {
 // ------------------------------------------------------------------ components
 
 async fn component_roll_claim(ctx: &Context, interaction: &ComponentInteraction, roll_id: &str) {
+    let guild_id = interaction.guild_id.map(|g| g.get()).unwrap_or(0);
+    let guild_key = guild_id.to_string();
+    let settings = collection::get_settings(&guild_key);
     let Some(roll) = collection::get_active_roll(roll_id) else {
-        component_reply_panel(ctx, interaction, ui::warn("Losowanie wygasło").footer(), true).await;
+        let panel = ui::warn("Oferta wygasła")
+            .text("`⌛`〡Nie znaleziono tej karty losowania. Użyj `/losuj`, aby wylosować nową postać.");
+        component_reply_panel(ctx, interaction, panel, settings.ephemeral_errors).await;
         return;
     };
-    let guild_id = interaction.guild_id.map(|g| g.get()).unwrap_or(0);
-    if guild_id == 0 || guild_id.to_string() != roll.guild_id {
+    if guild_id == 0 || guild_key != roll.guild_id {
         return;
     }
-    let settings = collection::get_settings(&roll.guild_id);
     let user_id = interaction.user.id.get();
-    let outcome = crate::storage::economy::purchase_character_offer(&roll.guild_id, &user_id.to_string(), roll_id, collection::now_epoch());
-    match outcome {
-        crate::storage::economy::CharacterPurchaseOutcome::Bought { character, .. } => {
-            component_defer(ctx, interaction).await;
-            let unlocked = collection::evaluate_achievements(&roll.guild_id, &user_id.to_string(), collection::now_epoch());
-            let panel = build_roll_panel(ctx, &roll, &character, user_id, &settings, None).await;
-            let panel = if unlocked.is_empty() {
-                panel
-            } else {
-                let names = unlocked.iter().map(|(_, label, reward)| format!("{} (+{} 💎)", label, reward)).collect::<Vec<_>>().join("\n");
-                panel.field("`🏅`〡Nowe osiągnięcia", names)
-            };
-            component_update_panel(ctx, interaction, panel).await;
+    let user_key = user_id.to_string();
+    let outcome = crate::storage::economy::purchase_character_offer(
+        &roll.guild_id,
+        &user_key,
+        roll_id,
+        collection::now_epoch(),
+    );
+    if let crate::storage::economy::CharacterPurchaseOutcome::Bought { character, .. } = outcome {
+        component_defer(ctx, interaction).await;
+        if !crate::utils::responder::is_acknowledged(interaction.id.get()) {
+            return;
         }
-        crate::storage::economy::CharacterPurchaseOutcome::AlreadyOwned { owner_id } => {
-            let panel = if owner_id == user_id.to_string() {
-                ui::warn("Masz już tę postać").text("Ta postać jest już w Twojej kolekcji.").footer()
-            } else {
-                ui::warn("Postać jest już zajęta").text(format!("Należy do <@{owner_id}>.")).footer()
-            };
-            component_reply_panel(ctx, interaction, panel, true).await;
-        }
-        crate::storage::economy::CharacterPurchaseOutcome::Expired => {
-            component_reply_panel(ctx, interaction, ui::warn("Losowanie wygasło").text("Użyj przycisku „Losuj ponownie”.").footer(), true).await;
-        }
-        crate::storage::economy::CharacterPurchaseOutcome::AlreadyClaimed => {
-            component_reply_panel(ctx, interaction, ui::warn("Karta została już przejęta").footer(), true).await;
-        }
-        crate::storage::economy::CharacterPurchaseOutcome::PriorityLocked { until } => {
-            let panel = ui::warn("Karta jest jeszcze zarezerwowana")
-                .text(format!("Osoba losująca ma pierwszeństwo do <t:{until}:t>."))
-                .footer();
-            component_reply_panel(ctx, interaction, panel, true).await;
-        }
-        crate::storage::economy::CharacterPurchaseOutcome::RollerOnly => {
-            component_reply_panel(ctx, interaction, ui::warn("Tylko autor losowania może przejąć tę kartę").footer(), true).await;
-        }
-        crate::storage::economy::CharacterPurchaseOutcome::LimitCooldown { next_at } => {
-            let panel = ui::cooldown_panel((next_at - collection::now_epoch()).max(1) as u64)
-                .text(format!("Następne przejęcie dostępne <t:{next_at}:R>."));
-            component_reply_panel(ctx, interaction, panel, true).await;
-        }
-        crate::storage::economy::CharacterPurchaseOutcome::InsufficientFunds { balance, price, missing } => {
-            let panel = ui::warn("Brak środków na zakup")
-                .text(format!("Masz **{balance}** monet, cena to **{price}**. Brakuje **{missing}** monet.\n-# Zarabiaj przez aktywność, /daily, poziomy i osiągnięcia."))
-                .footer();
-            component_reply_panel(ctx, interaction, panel, true).await;
-        }
-        crate::storage::economy::CharacterPurchaseOutcome::Error(err) => {
-            component_reply_panel(ctx, interaction, ui::error("Nie udało się kupić postaci").text(err).footer(), true).await;
-        }
-        crate::storage::economy::CharacterPurchaseOutcome::Blocked => {
-            component_reply_panel(ctx, interaction, ui::error("Brak dostępu").text("Jesteś zablokowany w systemie kolekcjonera.").footer(), true).await;
-        }
+        let unlocked = collection::evaluate_achievements(&roll.guild_id, &user_key, collection::now_epoch());
+        let fresh_roll = collection::get_active_roll(roll_id).unwrap_or(roll);
+        let panel = build_roll_panel(ctx, &fresh_roll, &character, user_id, &settings, None).await;
+        let panel = if unlocked.is_empty() {
+            panel
+        } else {
+            let names = unlocked
+                .iter()
+                .map(|(_, label, reward)| format!("{} (+{} 💎)", label, reward))
+                .collect::<Vec<_>>()
+                .join("\n");
+            panel.field("`🏅`〡Nowe osiągnięcia", names)
+        };
+        component_update_panel(ctx, interaction, panel).await;
+        return;
     }
+    if let crate::storage::economy::CharacterPurchaseOutcome::Error(ref err) = outcome {
+        tracing::error!(
+            target: "collection",
+            guild_id = guild_id,
+            user_id = user_id,
+            roll_id = roll_id,
+            error = %err,
+            "character purchase failed"
+        );
+    }
+    let (panel, _technical) = purchase_outcome_panel(&roll.guild_id, &outcome, &user_key);
+    component_reply_panel(ctx, interaction, panel, settings.ephemeral_errors).await;
 }
 
 async fn component_roll_reroll(ctx: &Context, interaction: &ComponentInteraction, roll_id: &str) {
+    let operation_started = Instant::now();
+    let Some(guild_id) = interaction.guild_id else { return; };
+    let guild_key = guild_id.get().to_string();
+    let settings = collection::get_settings(&guild_key);
     let Some(roll) = collection::get_active_roll(roll_id) else {
-        component_reply_panel(ctx, interaction, ui::warn("Losowanie wygasło").text("Użyj `/losuj`, aby wylosować nową postać.").footer(), true).await;
+        let panel = ui::warn("Oferta wygasła")
+            .text("`⌛`〡Ta karta już nie istnieje. Użyj `/losuj`, aby wylosować nową postać.");
+        component_reply_panel(ctx, interaction, panel, settings.ephemeral_errors).await;
         return;
     };
-    if roll.user_id != interaction.user.id.get().to_string() {
-        component_reply_panel(ctx, interaction, ui::error("To nie Twoje losowanie").footer(), true).await;
+    if roll.guild_id != guild_key {
         return;
     }
-    let Some(guild_id) = interaction.guild_id else { return; };
-    component_defer(ctx, interaction).await;
-    match generate_roll(ctx, guild_id.get(), interaction.channel_id.get(), interaction.user.id.get(), &roll.filter_type, Some(roll_id)).await {
-        Ok((_, _, panel)) => component_update_panel(ctx, interaction, panel).await,
-        Err(message) => {
-            let panel = ui::warn("Nie udało się wylosować ponownie").text(message).footer();
+    if roll.user_id != interaction.user.id.get().to_string() {
+        let panel = ui::warn("To nie Twoje losowanie")
+            .text("`🎲`〡Przycisk „Losuj ponownie” może użyć wyłącznie autor losowania.");
+        component_reply_panel(ctx, interaction, panel, settings.ephemeral_errors).await;
+        return;
+    }
+    // Potwierdzamy jako osobna wiadomość (ephemeral), a NIE przez edycję
+    // poprzedniej karty. Dzięki temu nieudane losowanie nie zastępuje karty,
+    // a stara karta pozostaje dostępna do zakupu do swojego expires_at.
+    let ack_started = Instant::now();
+    component_defer_message(ctx, interaction, true).await;
+    let ack_ms = ack_started.elapsed().as_millis() as u64;
+    if !crate::utils::responder::is_acknowledged(interaction.id.get()) {
+        return;
+    }
+    match generate_roll(
+        ctx,
+        guild_id.get(),
+        interaction.channel_id.get(),
+        interaction.user.id.get(),
+        &roll.filter_type,
+        interaction.id.get(),
+    )
+    .await
+    {
+        Ok((new_roll, _, panel, trace)) => {
+            let response_started = Instant::now();
+            if settings.reroll_behavior == "ephemeral_card" {
+                if let Some(message) = component_update_panel_message(ctx, interaction, panel).await {
+                    let _ = collection::set_roll_message(&new_roll.roll_id, &message.id.to_string());
+                }
+            } else {
+                match send_panel_to_channel(ctx, interaction.channel_id, panel.clone()).await {
+                    Ok(message) => {
+                        let _ = collection::set_roll_message(&new_roll.roll_id, &message.id.to_string());
+                        let confirm = ui::success("Wylosowano nową kartę").text(format!(
+                            "`🎲`〡Nowa karta została wysłana na kanał. Poprzednia karta pozostaje dostępna do zakupu do <t:{}:R>.",
+                            roll.expires_at
+                        ));
+                        component_update_panel(ctx, interaction, confirm).await;
+                    }
+                    Err(err) => {
+                        tracing::error!(
+                            target: "collection",
+                            guild_id = guild_id.get(),
+                            user_id = interaction.user.id.get(),
+                            roll_id = %new_roll.roll_id,
+                            error = %err,
+                            "failed to send rerolled card to channel"
+                        );
+                        collection::record_roll_error(
+                            &guild_key,
+                            &interaction.user.id.get().to_string(),
+                            "discord_send",
+                            &err.to_string(),
+                        );
+                        // Losowanie się udało (limit został pobrany) - pokazujemy kartę
+                        // w odpowiedzi ephemeral, żeby użytkownik jej nie stracił.
+                        if let Some(message) = component_update_panel_message(ctx, interaction, panel).await {
+                            let _ = collection::set_roll_message(&new_roll.roll_id, &message.id.to_string());
+                        }
+                    }
+                }
+            }
+            let response_ms = response_started.elapsed().as_millis() as u64;
+            let total_ms = operation_started.elapsed().as_millis() as u64;
+            finish_roll_trace(&trace, ack_ms, response_ms, total_ms);
+        }
+        Err(failure) => {
+            let response_started = Instant::now();
+            let panel = roll_failure_panel(&failure);
             component_update_panel(ctx, interaction, panel).await;
+            tracing::warn!(
+                target: "collection",
+                interaction_id = interaction.id.get(),
+                ack_ms,
+                response_ms = response_started.elapsed().as_millis() as u64,
+                total_ms = operation_started.elapsed().as_millis() as u64,
+                kind = failure.kind(),
+                "reroll failed after defer"
+            );
         }
     }
 }
@@ -2014,9 +2583,7 @@ impl ButtonHandler for CollectionAdminButton {
             let _ = collection::migrate_guild(&guild_key);
             if let Some(modal_action) = action.strip_prefix("modal:") {
                 let modal = admin_modal(modal_action);
-                let _ = interaction
-                    .create_response(&ctx.http, CreateInteractionResponse::Modal(modal))
-                    .await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             component_defer(ctx, interaction).await;
@@ -2024,7 +2591,7 @@ impl ButtonHandler for CollectionAdminButton {
             let panel = match action {
                 "refresh" => {
                     let settings = collection::get_settings(&guild_key);
-                    match refresh_pool_force(&settings).await {
+                    match crate::systems::anime_pool::sync_pool_now(&settings).await {
                         Ok(count) => ui::success("Pula postaci odświeżona").text(format!("Zaktualizowano **{count}** postaci z AniList.")).footer(),
                         Err(err) => ui::error("Nie udało się odświeżyć puli").text(err).footer(),
                     }
@@ -2061,34 +2628,6 @@ impl ButtonHandler for CollectionAdminButton {
 
 inventory::submit! {
     ButtonRegistration { key: ADMIN_PREFIX, create: || Box::new(CollectionAdminButton) }
-}
-
-async fn refresh_pool_force(settings: &CollectionSettings) -> Result<usize, String> {
-    while POOL_REFRESHING.load(Ordering::SeqCst) {
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    }
-    POOL_REFRESHING.store(true, Ordering::SeqCst);
-    let result = async {
-        let pages = (1..=6).map(|page| {
-            let settings = settings.clone();
-            async move {
-                if let Some(data) = anilist::query(CHARACTER_QUERY, json!({ "page": page, "perPage": 50 }), 60).await
-                    && let Some(items) = data.get("Page").and_then(|p| p.get("characters")).and_then(Value::as_array)
-                {
-                    return items.iter().filter_map(|item| parse_anilist_character(item, &settings, collection::now_epoch())).collect::<Vec<_>>();
-                }
-                Vec::new()
-            }
-        });
-        let chars: Vec<CharacterRow> = join_all(pages).await.into_iter().flatten().collect();
-        if chars.is_empty() {
-            return Err("AniList nie zwrócił postaci.".into());
-        }
-        collection::upsert_characters(&chars)
-    }
-    .await;
-    POOL_REFRESHING.store(false, Ordering::SeqCst);
-    result
 }
 
 struct CollectionAdminModal;

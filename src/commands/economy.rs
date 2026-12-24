@@ -1,7 +1,7 @@
 use serenity::all::{
     ButtonStyle, CommandInteraction, CommandOptionType, ComponentInteraction,
     ComponentInteractionDataKind, Context, CreateActionRow, CreateCommand, CreateCommandOption,
-    CreateComponent, CreateInputText, CreateInteractionResponse, CreateLabel, CreateModal,
+ CreateComponent, CreateInputText, CreateLabel, CreateModal,
     CreateModalComponent, CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption,
     InputTextStyle, LabelComponent, ModalComponent, ModalInteraction, Permissions, UserId,
 };
@@ -351,7 +351,7 @@ impl ButtonHandler for EconomyButton {
                     let title = if action == "deposit" { "Wpłata do banku" } else { "Wypłata z banku" };
                     let input = CreateInputText::new(InputTextStyle::Short, "amount").placeholder("Kwota").required(true).max_length(20);
                     let modal = CreateModal::new(format!("eco:modal:{action}"), title).components(vec![CreateModalComponent::Label(CreateLabel::input_text("Kwota", input))]);
-                    let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                    crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 }
                 _ => component_defer(ctx, interaction).await,
             }
@@ -448,7 +448,7 @@ impl ButtonHandler for EconomyAdminButton {
                     comps.push(CreateModalComponent::Label(CreateLabel::input_text(label.to_string(), input)));
                 }
                 let modal = CreateModal::new(format!("ecoadmin:modal:{action}"), "Ekonomia — operacja administracyjna").components(comps);
-                let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             component_defer(ctx, interaction).await;

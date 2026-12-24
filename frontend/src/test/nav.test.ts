@@ -19,6 +19,13 @@ describe('nawigacja dashboardu', () => {
     expect(canAccess(overview!, ['dashboard.view'])).toBe(true);
   });
 
+  it('zawiera Command Management i Message Template Studio', () => {
+    expect(findNavItem('/commands')?.permission).toBe('commands.manage');
+    expect(findNavItem('/templates')?.permission).toBe('config.view');
+    const system = breadcrumbsFor('/templates', 'Pookie');
+    expect(system.map(crumb => crumb.label)).toEqual(['Pookie', 'System', 'Message Templates']);
+  });
+
   it('znajduje podstronę po ścieżce i buduje breadcrumbs', () => {
     expect(findNavItem('/progression/auctions')?.label).toBe('Auction House');
     expect(findNavItem('/unknown')?.id).toBeUndefined();

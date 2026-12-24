@@ -2,10 +2,12 @@ use std::time::Duration;
 
 use crate::core::{BotModule, BoxFuture, ModuleRegistration};
 
+type TickFn = fn() -> BoxFuture<'static, Result<(), String>>;
+
 struct SimpleModule {
     name: &'static str,
     dependencies: &'static [&'static str],
-    tick: Option<fn()>,
+    tick: Option<TickFn>,
 }
 
 impl BotModule for SimpleModule {
@@ -27,48 +29,60 @@ impl BotModule for SimpleModule {
     }
 }
 
-fn spawn_scheduler(name: &'static str, tick: fn(), seconds: u64) {
+fn task_id_for(name: &str) -> &'static str {
+    match name {
+        "ranking tygodniowy" => "weekly_ranking",
+        "pytanie dnia" => "daily_question",
+        "kolekcja" => "collection_expiry",
+        _ => "unknown_task",
+    }
+}
+
+fn spawn_scheduler(name: &'static str, tick: TickFn, seconds: u64) {
     static STARTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     let started = STARTED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
     if let Ok(mut guard) = started.lock()
         && !guard.insert(name.to_string()) {
             return;
         }
+    let task_id = task_id_for(name);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(seconds));
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            tick();
+            let _ = crate::systems::scheduler::run(task_id, "schedule", tick()).await;
         }
     });
 }
 
-async fn daily_question_tick() {
+pub(crate) async fn daily_question_tick() -> Result<(), String> {
     let state = crate::state::state();
     let settings = crate::config_snapshot();
     let now = chrono::Local::now();
     use chrono::Timelike;
     if now.hour() != settings.question_hour.max(0) as u32 || now.minute() != settings.question_minute.max(0) as u32 {
-        return;
+        return Ok(());
     }
     let today = now.format("%Y-%m-%d").to_string();
     let should = state.questions.read(|data| data.settings.enabled && data.settings.last_published_date != today);
     if !should {
-        return;
+        return Ok(());
     }
     if let Some(ctx) = crate::runtime::context() {
-        let _ = crate::commands::daily_question::publish_random(ctx, true).await;
+        crate::commands::daily_question::publish_random(ctx, true)
+            .await
+            .map(|_| ())
+            .map_err(|err| format!("Nie udało się opublikować pytania dnia: {err}"))?;
     }
+    Ok(())
 }
 
-fn daily_question_sync() {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(daily_question_tick());
-    }
+fn daily_question_task() -> BoxFuture<'static, Result<(), String>> {
+    Box::pin(daily_question_tick())
 }
 
-fn weekly_tick() {
+pub(crate) fn weekly_tick() {
     let state = crate::state::state();
     use chrono::Datelike;
     let now = chrono::Local::now();
@@ -79,7 +93,25 @@ fn weekly_tick() {
     }
 }
 
-type ModuleDef = (&'static str, &'static [&'static str], Option<fn()>);
+fn weekly_task() -> BoxFuture<'static, Result<(), String>> {
+    Box::pin(async {
+        weekly_tick();
+        Ok(())
+    })
+}
+
+fn collection_expiry_task() -> BoxFuture<'static, Result<(), String>> {
+    Box::pin(async {
+        let now = crate::storage::collection::now_epoch();
+        tokio::task::spawn_blocking(move || {
+            crate::storage::collection::expire_stale_rolls(None, now);
+        })
+        .await
+        .map_err(|err| format!("Wygaszanie losowań nie powiodło się: {err}"))
+    })
+}
+
+type ModuleDef = (&'static str, &'static [&'static str], Option<TickFn>);
 
 const ALL_MODULES: &[ModuleDef] = &[
     ("sugestie", &[], None),
@@ -87,13 +119,13 @@ const ALL_MODULES: &[ModuleDef] = &[
     ("ankiety", &[], None),
     ("ogloszenia", &[], None),
     ("kanaly tymczasowe", &[], None),
-    ("ranking tygodniowy", &[], Some(weekly_tick)),
+    ("ranking tygodniowy", &[], Some(weekly_task)),
     ("quiz anime", &[], None),
     ("role", &[], None),
     ("moderacja", &[], None),
     ("zaproszenia", &[], None),
     ("moneta", &[], None),
-    ("pytanie dnia", &[], Some(daily_question_sync)),
+    ("pytanie dnia", &[], Some(daily_question_task)),
     ("harmonogram anime", &[], None),
     ("message logs", &[], None),
     ("workflows", &[], None),
@@ -102,6 +134,7 @@ const ALL_MODULES: &[ModuleDef] = &[
     ("automod", &[], None),
     ("poziomy", &[], None),
     ("analityka", &[], None),
+    ("kolekcja", &[], Some(collection_expiry_task)),
 ];
 
 macro_rules! module_registration {
@@ -138,6 +171,7 @@ module_registration!(m16, 16);
 module_registration!(m17, 17);
 module_registration!(m18, 18);
 module_registration!(m19, 19);
+module_registration!(m20, 20);
 
 inventory::submit! { ModuleRegistration { create: m0 } }
 inventory::submit! { ModuleRegistration { create: m1 } }
@@ -158,4 +192,4 @@ inventory::submit! { ModuleRegistration { create: m15 } }
 inventory::submit! { ModuleRegistration { create: m16 } }
 inventory::submit! { ModuleRegistration { create: m17 } }
 inventory::submit! { ModuleRegistration { create: m19 } }
-
+inventory::submit! { ModuleRegistration { create: m20 } }

@@ -7,11 +7,20 @@ pub struct Settings {
     pub ticket_category: String,
     pub ticket_channel: String,
     pub support_role: String,
+    pub ticket_close_countdown_seconds: i32,
+    pub ticket_max_archive_messages: i32,
     pub ban_channel: String,
     pub report_channel: String,
     pub welcome_channel: String,
+    pub welcome_chat_channel: String,
+    pub roles_channel: String,
+    pub intro_channel: String,
     pub rules_channel: String,
     pub voice_counter: String,
+    pub voice_counter_format: String,
+    pub welcome_chat_message: String,
+    pub welcome_card_intro: String,
+    pub welcome_card_start: String,
     pub verify_role: String,
     pub auto_role: String,
     pub log_channel: String,
@@ -81,6 +90,8 @@ pub struct Settings {
     pub wrapped_render_cache_seconds: i32,
     pub wrapped_max_renders: i32,
     pub wrapped_max_queued: i32,
+    pub wrapped_interactive_max_sessions: i32,
+    pub wrapped_interactive_session_ttl_seconds: i32,
     pub wrapped_allow_other_user: bool,
     pub wrapped_allow_opt_out: bool,
     pub wrapped_exclude_private: bool,
@@ -123,11 +134,20 @@ impl Default for Settings {
             ticket_category: "1568626133363327067".into(),
             ticket_channel: "1568626187016601630".into(),
             support_role: "1388111975657111642".into(),
+            ticket_close_countdown_seconds: 5,
+            ticket_max_archive_messages: 2000,
             ban_channel: String::new(),
             report_channel: String::new(),
             welcome_channel: "1496571271599882372".into(),
+            welcome_chat_channel: "1490454250894004376".into(),
+            roles_channel: "1496571876837687462".into(),
+            intro_channel: "1568759378419515392".into(),
             rules_channel: "1496571876837687462".into(),
             voice_counter: "1568625172972568667".into(),
+            voice_counter_format: "Osoby: {count}".into(),
+            welcome_chat_message: "Hej {user.mention}! Milo, ze jestes z nami!".into(),
+            welcome_card_intro: "## Czesc, {user.mention}!\nCieszymy sie, ze dolaczasz do naszej spolecznosci.\nRozgosc sie i baw sie dobrze!".into(),
+            welcome_card_start: "Dopiero do nas dolaczasz?\nZanim rozgoscisz sie w **Silly Kawiarence**, poznaj kilka podstawowych rzeczy!\n\n**Regulamin**\n-# Zapoznaj sie z zasadami naszej spolecznosci.\n\n**Personalizacja**\n-# Wybierz role, zainteresowania i kolor swojego nicku.\n\n**Przedstaw sie**\n-# Napisz kilka slow o sobie i poznaj innych!".into(),
             verify_role: "1495723874564964432".into(),
             auto_role: "1380000000000000000".into(),
             log_channel: "1568626239030169620".into(),
@@ -197,6 +217,8 @@ impl Default for Settings {
             wrapped_render_cache_seconds: 300,
             wrapped_max_renders: 2,
             wrapped_max_queued: 32,
+            wrapped_interactive_max_sessions: 32,
+            wrapped_interactive_session_ttl_seconds: 900,
             wrapped_allow_other_user: true,
             wrapped_allow_opt_out: true,
             wrapped_exclude_private: true,
@@ -381,10 +403,40 @@ impl Settings {
         s.ticket_category = read_id(cfg, "discord.tickets.category", &s.ticket_category, true);
         s.ticket_channel = read_id(cfg, "discord.channels.ticket", &s.ticket_channel, true);
         s.support_role = read_id(cfg, "discord.tickets.support-role", &s.support_role, true);
+        s.ticket_close_countdown_seconds = read_i32_range(
+            cfg,
+            "discord.tickets.close-countdown-seconds",
+            s.ticket_close_countdown_seconds,
+            1,
+            120,
+        )
+        .clamp(1, 120);
+        s.ticket_max_archive_messages = read_i32_range(
+            cfg,
+            "discord.tickets.max-archive-messages",
+            s.ticket_max_archive_messages,
+            100,
+            10_000,
+        )
+        .clamp(100, 10_000);
         s.ban_channel = read_id(cfg, "discord.channels.ban", &s.ban_channel, false);
         s.report_channel = read_id(cfg, "discord.channels.report", &s.report_channel, false);
         s.welcome_channel = read_id(cfg, "discord.channels.welcome", &s.welcome_channel, true);
         s.rules_channel = read_id(cfg, "discord.channels.rules", &s.rules_channel, true);
+        s.welcome_chat_channel = read_id(
+            cfg,
+            "discord.channels.welcome-chat",
+            &s.welcome_chat_channel,
+            false,
+        );
+        s.roles_channel = read_id(cfg, "discord.channels.roles", &s.roles_channel, false);
+        s.intro_channel = read_id(cfg, "discord.channels.intro", &s.intro_channel, false);
+        s.welcome_chat_message =
+            cfg.get_string("discord.welcome.chat-message", &s.welcome_chat_message);
+        s.welcome_card_intro = cfg.get_string("discord.welcome.card-intro", &s.welcome_card_intro);
+        s.welcome_card_start = cfg.get_string("discord.welcome.card-start", &s.welcome_card_start);
+        s.voice_counter_format =
+            cfg.get_string("discord.welcome.counter-format", &s.voice_counter_format);
         s.voice_counter = read_id(
             cfg,
             "discord.channels.voice-counter",
@@ -618,6 +670,22 @@ impl Settings {
             256,
         )
         .clamp(1, 256);
+        s.wrapped_interactive_max_sessions = read_i32_range(
+            cfg,
+            "wrapped.interactive.max-sessions",
+            s.wrapped_interactive_max_sessions,
+            1,
+            256,
+        )
+        .clamp(1, 256);
+        s.wrapped_interactive_session_ttl_seconds = read_i32_range(
+            cfg,
+            "wrapped.interactive.session-ttl-seconds",
+            s.wrapped_interactive_session_ttl_seconds,
+            60,
+            86_400,
+        )
+        .clamp(60, 86_400);
         s.wrapped_allow_other_user = cfg.get_bool(
             "wrapped.privacy.allow-other-user-wrapped",
             s.wrapped_allow_other_user,

@@ -132,7 +132,7 @@ fn publish_period(ctx: &Context, period: &AnalyticsPeriod, guild_ids: &[String],
     }
 }
 
-fn check() {
+pub(crate) fn check() {
     let settings = crate::config_snapshot();
     if !settings.wrapped_enabled || settings.wrapped_channel.trim().is_empty() {
         return;
@@ -197,7 +197,15 @@ impl BotModule for WrappedScheduler {
                 ticker.tick().await;
                 loop {
                     ticker.tick().await;
-                    check();
+                    let _ = crate::systems::scheduler::run(
+                        "wrapped_scheduler",
+                        "schedule",
+                        async {
+                            check();
+                            Ok(())
+                        },
+                    )
+                    .await;
                 }
             });
             Ok(())

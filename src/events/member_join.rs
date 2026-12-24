@@ -3,7 +3,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serenity::all::{
-    ChannelId, Context, CreateMessage, EditChannel, FullEvent, GenericChannelId, GuildId, Member, RoleId,
+    ChannelId, Context, CreateAllowedMentions, CreateButton, CreateMessage, EditChannel, FullEvent,
+    GenericChannelId, GuildId, Member, RoleId,
 };
 
 use crate::core::{BoxFuture, EventRegistration};
@@ -13,9 +14,24 @@ use crate::ui::card::render_welcome;
 use crate::utils::images::load_avatar;
 use crate::utils::interaction::{member_avatar, send_panel_to_channel};
 
-const ROLES_CHANNEL: &str = "1496571876837687462";
-const INTRO_CHANNEL: &str = "1568759378419515392";
-const TEXT_CHANNEL: u64 = 1490454250894004376;
+fn render_placeholders(template: &str, member: &Member, guild_name: &str, member_count: u64) -> String {
+    let member_mention = format!("<@{}>", member.user.id);
+    let member_id = member.user.id.to_string();
+    let count = member_count.to_string();
+    let display = member.display_name().to_string();
+    let user_name = member.user.name.to_string();
+    crate::storage::templates::render(
+        template,
+        &[
+            ("user.mention", member_mention.as_str()),
+            ("user.id", member_id.as_str()),
+            ("user.name", user_name.as_str()),
+            ("user.display_name", display.as_str()),
+            ("guild.name", guild_name),
+            ("member.count", count.as_str()),
+        ],
+    )
+}
 
 fn pending_counters() -> &'static Mutex<HashSet<u64>> {
     static PENDING: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
@@ -53,7 +69,14 @@ fn update_counter(ctx: &Context, guild_id: GuildId) {
         else {
             return;
         };
-        let name = format!("👥┊ osób: {member_count}");
+        let template = crate::storage::templates::content_or(
+            &guild_id.to_string(),
+            "welcome.counter_format",
+            &settings.voice_counter_format,
+        );
+        let count = member_count.to_string();
+        let name = crate::storage::templates::render(&template, &[("count", count.as_str())]);
+        let name: String = name.chars().take(100).collect();
         let current_name = ctx
             .cache
             .guild(guild_id)
@@ -96,8 +119,36 @@ async fn assign_auto_role(ctx: &Context, member: &Member) {
 }
 
 async fn send_chat_welcome(ctx: &Context, member: &Member) {
-    let content = format!("`👋`〡Hej <@{}>! Miło, że jesteś z nami!", member.user.id);
-    if let Err(err) = GenericChannelId::new(TEXT_CHANNEL).send_message(&ctx.http, CreateMessage::new().content(content)).await {
+    let settings = state().settings_shared();
+    let Some(channel_id) = parse_channel(&settings.welcome_chat_channel) else {
+        return;
+    };
+    let guild_name = ctx
+        .cache
+        .guild(member.guild_id)
+        .map(|guild| guild.name.to_string())
+        .unwrap_or_default();
+    let member_count = ctx
+        .cache
+        .guild(member.guild_id)
+        .map(|guild| guild.member_count.get() as u64)
+        .unwrap_or(0);
+    let template = crate::storage::templates::content_or(
+        &member.guild_id.to_string(),
+        "welcome.chat",
+        &settings.welcome_chat_message,
+    );
+    let content = render_placeholders(&template, member, &guild_name, member_count);
+    if content.trim().is_empty() {
+        return;
+    }
+    let message = CreateMessage::new()
+        .content(content.chars().take(1900).collect::<String>())
+        .allowed_mentions(CreateAllowedMentions::new());
+    if let Err(err) = GenericChannelId::new(channel_id.get())
+        .send_message(&ctx.http, message)
+        .await
+    {
         tracing::error!("[MemberJoin] Nie udało się wysłać powitania na czacie: {err}");
     }
 }
@@ -133,27 +184,45 @@ async fn send_welcome_card(ctx: &Context, member: &Member) {
         return;
     };
     let base_url = format!("https://discord.com/channels/{guild_id}/");
-    let intro = format!(
-        "## `👋` Cześć, <@{}>!\n`🤹`〡Cieszymy się, że dołączasz do naszej społeczności.\nRozgość się i baw się dobrze!",
-        member.user.id
+    let guild_name = ctx
+        .cache
+        .guild(guild_id)
+        .map(|guild| guild.name.to_string())
+        .unwrap_or_default();
+    let guild_key = guild_id.to_string();
+    let intro_template = crate::storage::templates::content_or(
+        &guild_key,
+        "welcome.card_intro",
+        &settings.welcome_card_intro,
     );
-    let start_text = "Dopiero do nas dołączasz? 🌸\nZanim rozgościsz się w **Silly Kawiarence**, poznaj kilka podstawowych rzeczy!\n\n`📑` **Regulamin**\n-# Zapoznaj się z zasadami naszej społeczności.\n\n`🎭` **Personalizacja**\n-# Wybierz role, zainteresowania i kolor swojego nicku.\n\n`👋` **Przedstaw się**\n-# Napisz kilka słów o sobie i poznaj innych!";
-    let panel = ui::brand("Nowy członek społeczności!")
+    let start_template = crate::storage::templates::content_or(
+        &guild_key,
+        "welcome.card_start",
+        &settings.welcome_card_start,
+    );
+    let intro = render_placeholders(&intro_template, member, &guild_name, member_count);
+    let start_text = render_placeholders(&start_template, member, &guild_name, member_count);
+    let mut panel = ui::brand("Nowy czlonek spolecznosci!")
         .section(avatar_url, intro)
         .separator()
         .banner("welcome.png", png)
         .separator()
-        .field("`♾️`〡Zacznij od", start_text)
-        .separator()
-        .buttons(vec![
-            link_button(
-                format!("{base_url}{}", settings.rules_channel),
-                "📑〡Regulamin",
-            ),
-            link_button(format!("{base_url}{ROLES_CHANNEL}"), "🎭〡Role"),
-            link_button(format!("{base_url}{INTRO_CHANNEL}"), "👋〡Przedstaw się"),
-        ])
-        .footer();
+        .field("Zacznij od", start_text)
+        .separator();
+    let mut buttons: Vec<CreateButton<'static>> = Vec::new();
+    for (channel, label) in [
+        (&settings.rules_channel, "Regulamin"),
+        (&settings.roles_channel, "Role"),
+        (&settings.intro_channel, "Przedstaw się"),
+    ] {
+        if parse_channel(channel).is_some() {
+            buttons.push(link_button(format!("{base_url}{}", channel.trim()), label));
+        }
+    }
+    if !buttons.is_empty() {
+        panel = panel.buttons(buttons);
+    }
+    panel = panel.footer();
     if let Err(err) = send_panel_to_channel(ctx, channel_id.into(), panel).await {
         tracing::error!("[MemberJoin] Nie udało się wysłać karty powitalnej: {err}");
     }

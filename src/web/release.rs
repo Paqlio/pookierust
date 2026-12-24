@@ -718,7 +718,12 @@ pub fn start_background() {
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            let _ = tokio::task::spawn_blocking(backup_auto_tick).await;
+            let _ = crate::systems::scheduler::run("release_backup", "schedule", async {
+                tokio::task::spawn_blocking(backup_auto_tick)
+                    .await
+                    .map_err(|err| format!("Automatyczna kopia danych nie powiodła się: {err}"))
+            })
+            .await;
         }
     });
 }

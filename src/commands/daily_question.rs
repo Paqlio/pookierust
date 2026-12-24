@@ -40,12 +40,28 @@ pub async fn publish_random(ctx: &Context, scheduled: bool) -> Result<String, St
         return Err("Nieprawidlowy kanal pytania dnia.".into());
     };
     let channel = serenity::all::GenericChannelId::new(channel_id_num);
+    let template = crate::storage::templates::content_or(
+        &channel_id,
+        "daily_question.intro",
+        "## Pytanie na dziś!\n{question}",
+    );
+    let hour = format!("{:02}", settings.question_hour.max(0));
+    let minute = format!("{:02}", settings.question_minute.max(0));
+    let intro = crate::storage::templates::render(
+        &template,
+        &[
+            ("question", question.text.as_str()),
+            ("category", question.category.as_str()),
+            ("hour", hour.as_str()),
+            ("minute", minute.as_str()),
+        ],
+    );
     let mut panel = ui::brand("Pytanie dnia!")
         .banner("banner.png", crate::ui::assets::banner())
         .section_with_description(
             "attachment://icon.png",
             "Ikona Pookie-chan",
-            format!("## Pytanie na dziś!\n{}", question.text),
+            intro,
         )
         .separator()
         .field(

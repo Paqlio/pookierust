@@ -220,7 +220,17 @@ impl MessageLogService {
                 tracing::info!("[MessageLogs] Archiwum SQLite uruchomione.");
                 tokio::time::sleep(Duration::from_secs(600)).await;
                 loop {
-                    let _ = tokio::task::spawn_blocking(|| crate::logs::service().cleanup()).await;
+                    let _ =
+                        crate::systems::scheduler::run("message_logs_cleanup", "schedule", async {
+                            tokio::task::spawn_blocking(|| {
+                                crate::logs::service().cleanup();
+                            })
+                            .await
+                            .map_err(|err| {
+                                format!("Porządkowanie archiwum nie powiodło się: {err}")
+                            })
+                        })
+                        .await;
                     tokio::time::sleep(Duration::from_secs(21_600)).await;
                 }
             });

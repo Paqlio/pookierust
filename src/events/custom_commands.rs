@@ -4,8 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serenity::all::{
     CommandDataOption, CommandDataOptionValue, CommandOptionType, Context, CreateAllowedMentions,
-    CreateCommand, CreateCommandOption, CreateComponent, CreateInteractionResponse,
-    CreateInteractionResponseMessage, FullEvent, GuildId, Interaction, MessageFlags,
+    CreateCommand, CreateCommandOption, CreateComponent, CreateInteractionResponseMessage,
+    FullEvent, GuildId, Interaction, MessageFlags,
 };
 
 use crate::core::{BoxFuture, EventRegistration, EventHandler};
@@ -252,6 +252,13 @@ pub fn build_guild_commands(guild_id: &str) -> Vec<CreateCommand<'static>> {
         if !command.enabled {
             continue;
         }
+        if crate::command_manager().command(command.name.as_str()).is_some() {
+            tracing::warn!(
+                "[CustomCommands] Nazwa '{}' koliduje z wbudowana komenda - pomijam.",
+                command.name
+            );
+            continue;
+        }
         let description = if command.description.trim().is_empty() {
             "Custom command".to_string()
         } else {
@@ -322,6 +329,12 @@ async fn handle_slash(ctx: &Context, command: &serenity::all::CommandInteraction
     let Some(guild_id) = command.guild_id else {
         return;
     };
+    if crate::command_manager().command(command.data.name.as_str()).is_some() {
+        // Wbudowana komenda jest obslugiwana przez CommandManager; custom command
+        // o tej samej nazwie jest ignorowany, aby nie odpowiedziec dwa razy.
+        return;
+    }
+    crate::utils::responder::set_handler(format!("custom_command:{}", command.data.name));
     let guild_key = guild_id.to_string();
     let Some(custom) = state().custom_commands.read(|data| {
         data.commands
@@ -339,9 +352,7 @@ async fn handle_slash(ctx: &Context, command: &serenity::all::CommandInteraction
             .content("Ta komenda nie jest dostępna na tym kanale.")
             .ephemeral(true)
             .allowed_mentions(CreateAllowedMentions::new());
-        let _ = command
-            .create_response(&ctx.http, CreateInteractionResponse::Message(msg))
-            .await;
+        crate::utils::interaction::reply_raw(ctx, command, msg, "custom_command").await;
         return;
     }
 
@@ -363,9 +374,7 @@ async fn handle_slash(ctx: &Context, command: &serenity::all::CommandInteraction
                 .content("Brak wymaganej roli do użycia tej komendy.")
                 .ephemeral(true)
                 .allowed_mentions(CreateAllowedMentions::new());
-            let _ = command
-                .create_response(&ctx.http, CreateInteractionResponse::Message(msg))
-                .await;
+            crate::utils::interaction::reply_raw(ctx, command, msg, "custom_command").await;
             return;
         }
     }
@@ -390,9 +399,7 @@ async fn handle_slash(ctx: &Context, command: &serenity::all::CommandInteraction
             .content("Odczekaj chwilę przed ponownym użyciem.")
             .ephemeral(true)
             .allowed_mentions(CreateAllowedMentions::new());
-        let _ = command
-            .create_response(&ctx.http, CreateInteractionResponse::Message(msg))
-            .await;
+        crate::utils::interaction::reply_raw(ctx, command, msg, "custom_command").await;
         return;
     }
 
@@ -461,23 +468,13 @@ async fn handle_slash(ctx: &Context, command: &serenity::all::CommandInteraction
             .components(vec![CreateComponent::Container(container)])
             .ephemeral(custom.ephemeral)
             .allowed_mentions(CreateAllowedMentions::new());
-        if let Err(err) = command
-            .create_response(&ctx.http, CreateInteractionResponse::Message(message))
-            .await
-        {
-            tracing::error!("[CustomCommands] Blad odpowiedzi: {err}");
-        }
+        crate::utils::interaction::reply_raw(ctx, command, message, "custom_command").await;
     } else {
         let message = CreateInteractionResponseMessage::new()
             .content(trim(&text, 1990))
             .ephemeral(custom.ephemeral)
             .allowed_mentions(CreateAllowedMentions::new());
-        if let Err(err) = command
-            .create_response(&ctx.http, CreateInteractionResponse::Message(message))
-            .await
-        {
-            tracing::error!("[CustomCommands] Blad odpowiedzi: {err}");
-        }
+        crate::utils::interaction::reply_raw(ctx, command, message, "custom_command").await;
     }
 
     let mut data = HashMap::new();
@@ -499,6 +496,10 @@ async fn handle_autocomplete(ctx: &Context, command: &serenity::all::CommandInte
     let Some(guild_id) = command.guild_id else {
         return;
     };
+    if crate::command_manager().command(command.data.name.as_str()).is_some() {
+        // Autocomplete wbudowanej komendy nalezy wylacznie do CommandManager.
+        return;
+    }
     let guild_key = guild_id.to_string();
     let Some(custom) = state().custom_commands.read(|data| {
         data.commands
@@ -506,9 +507,11 @@ async fn handle_autocomplete(ctx: &Context, command: &serenity::all::CommandInte
             .find(|item| item.enabled && item.guild_id.as_str() == guild_key.as_str() && item.name.as_str() == command.data.name.as_str())
             .cloned()
     }) else {
-        respond_autocomplete(ctx, command, Vec::new()).await;
+        // Nie odpowiadamy tutaj - centralny dispatcher wysle pusta liste,
+        // jesli zaden handler nie obsluzyl autocomplete.
         return;
     };
+    crate::utils::responder::set_handler(format!("custom_autocomplete:{}", command.data.name));
     let Some(focused) = command.data.autocomplete() else {
         respond_autocomplete(ctx, command, Vec::new()).await;
         return;

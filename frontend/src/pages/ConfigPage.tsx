@@ -50,7 +50,7 @@ function groupLabel(module: string): string {
 export function ConfigPage() {
   const { selectedGuildId, hasPermission, pushToast, preferences, updatePreferences } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [tab, setTab] = useState<'settings' | 'history' | 'transfer'>('settings');
+  const [tab, setTab] = useState<'settings' | 'history' | 'transfer' | 'coverage'>('settings');
   const [query, setQuery] = useState(searchParams.get('setting') || '');
   const [moduleFilter, setModuleFilter] = useState(searchParams.get('module') || '');
   const [changedOnly, setChangedOnly] = useState(false);
@@ -81,6 +81,12 @@ export function ConfigPage() {
   const historyQuery = new URLSearchParams({ limit: '50' });
   if (historyModule) historyQuery.set('module', historyModule);
   const historyApi = useApi<any>(selectedGuildId && hasPermission('config.view') && tab === 'history' ? `/api/v1/guilds/${selectedGuildId}/config/history?${historyQuery.toString()}` : null, { live: false });
+  const coverageApi = useApi<any>(selectedGuildId && hasPermission('config.view') && tab === 'coverage' ? `/api/v1/guilds/${selectedGuildId}/config/coverage` : null, { live: false });
+  const coverage = coverageApi.data || {};
+  const coverageSummary = coverage.summary || {};
+  const coverageModules: any[] = coverage.modules || [];
+  const coverageExcluded: any[] = coverage.excluded || [];
+  const coverageIssues: any[] = coverage.validationIssues || [];
 
   useEffect(() => {
     const next = new URLSearchParams(searchParams);
@@ -239,7 +245,55 @@ export function ConfigPage() {
         <button type="button" className={cx('tab tab-sm', tab === 'settings' && 'tab-active')} onClick={() => setTab('settings')}><Settings size={13} /> Ustawienia</button>
         <button type="button" className={cx('tab tab-sm', tab === 'history' && 'tab-active')} onClick={() => setTab('history')}><History size={13} /> Historia wersji ({history.length})</button>
         <button type="button" className={cx('tab tab-sm', tab === 'transfer' && 'tab-active')} onClick={() => setTab('transfer')}><Upload size={13} /> Import / Eksport</button>
+        <button type="button" className={cx('tab tab-sm', tab === 'coverage' && 'tab-active')} onClick={() => setTab('coverage')}><CheckCircle2 size={13} /> Pokrycie konfiguracji</button>
       </div>
+
+      {tab === 'coverage' && (
+        <div className="space-y-3">
+          {coverageApi.error ? <ErrorState error={coverageApi.error} onRetry={coverageApi.reload} /> : coverageApi.loading && !coverageApi.data ? <LoadingState /> : (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2.5">
+                <StatCard label="Zarejestrowane ustawienia" value={formatNumber(coverageSummary.registered)} />
+                <StatCard label="Dostępne w dashboardzie" value={formatNumber(coverageSummary.availableInDashboard)} tone={Number(coverageSummary.withoutUi) === 0 ? 'success' : 'warning'} />
+                <StatCard label="Edytowalne" value={formatNumber(coverageSummary.editable)} />
+                <StatCard label="Wyłączone z edycji (z powodem)" value={formatNumber(coverageSummary.excludedWithReason)} />
+                <StatCard label="Wymagają restartu" value={formatNumber(coverageSummary.requiresRestart)} tone={Number(coverageSummary.requiresRestart) > 0 ? 'warning' : 'default'} />
+                <StatCard label="Bez UI" value={formatNumber(coverageSummary.withoutUi)} tone={Number(coverageSummary.withoutUi) > 0 ? 'error' : 'success'} />
+                <StatCard label="Brakujące domyślne" value={formatNumber(coverageSummary.missingDefaults)} tone={Number(coverageSummary.missingDefaults) > 0 ? 'warning' : 'success'} />
+                <StatCard label="Pokrycie" value={`${formatNumber(coverageSummary.coveragePercent, 1)}%`} tone={coverageSummary.allSafeSettingsAvailable ? 'success' : 'warning'} />
+              </div>
+              {coverageSummary.allSafeSettingsAvailable ? <Notice kind="success">Wszystkie zarejestrowane ustawienia funkcjonalne są dostępne w dashboardzie lub mają jawnie określony powód wyłączenia. Ustawienia oznaczone jako wymagające restartu dotyczą infrastruktury (host/port/OAuth) i są opisane w tabeli.</Notice> : <Notice kind="warning">Wykryto ustawienia bez interfejsu lub brakujących wartości domyślnych — sprawdź tabelę poniżej.</Notice>}
+              {coverageIssues.length > 0 && <div className="space-y-1.5">{coverageIssues.map((issue: any, index: number) => <Notice key={`${issue.module}-${index}`} kind="warning"><b>{issue.module}</b>: {issue.message}</Notice>)}</div>}
+              <div className="panel p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <h3 className="font-semibold text-sm">Raport pokrycia per moduł ({coverageModules.length})</h3>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => { coverageApi.reload(); }}><RefreshCw size={12} /> Odśwież raport</button>
+                </div>
+                <DataTable tableId="config-coverage" rows={coverageModules} rowKey={(row: any) => String(row.module)} exportName="config-coverage.json" columns={[
+                  { key: 'module', header: 'Moduł', render: (row: any) => <b>{groupLabel(String(row.module))}</b> },
+                  { key: 'registered', header: 'Zarejestrowane', align: 'right' },
+                  { key: 'availableInDashboard', header: 'W dashboardzie', align: 'right' },
+                  { key: 'editable', header: 'Edytowalne', align: 'right' },
+                  { key: 'excluded', header: 'Wyłączone z powodem', align: 'right' },
+                  { key: 'requiresRestart', header: 'Wymaga restartu', align: 'right' },
+                  { key: 'withoutUi', header: 'Bez UI', align: 'right', render: (row: any) => <span className={cx('badge badge-xs', Number(row.withoutUi) > 0 ? 'badge-error' : 'badge-success')}>{formatNumber(row.withoutUi)}</span> },
+                  { key: 'invalid', header: 'Nieprawidłowe', align: 'right', render: (row: any) => <span className={cx('badge badge-xs', Number(row.invalid) > 0 ? 'badge-warning' : 'badge-ghost')}>{formatNumber(row.invalid)}</span> },
+                  { key: 'missingDefaults', header: 'Brak domyślnych', align: 'right', render: (row: any) => <span className={cx('badge badge-xs', Number(row.missingDefaults) > 0 ? 'badge-warning' : 'badge-ghost')}>{formatNumber(row.missingDefaults)}</span> },
+                  { key: 'changed', header: 'Zmienione', align: 'right' },
+                ]} emptyTitle="Brak modułów" />
+              </div>
+              <div className="panel p-4">
+                <h3 className="font-semibold text-sm mb-2">Ustawienia wyłączone z edycji w panelu ({coverageExcluded.length})</h3>
+                <DataTable tableId="config-coverage-excluded" rows={coverageExcluded} rowKey={(row: any, index: number) => `${row.target}-${row.key}-${index}`} columns={[
+                  { key: 'module', header: 'Moduł' }, { key: 'key', header: 'Klucz', render: (row: any) => <code className="app-code break-all">{row.key}</code> },
+                  { key: 'reason', header: 'Powód wyłączenia' },
+                  { key: 'requiresRestart', header: 'Wymaga restartu', render: (row: any) => row.requiresRestart ? <span className="badge badge-warning badge-xs">tak</span> : <span className="badge badge-ghost badge-xs">nie</span> },
+                ]} emptyTitle="Brak wyłączonych ustawień" emptyHint="Sekrety i konfiguracja OAuth2 są wyłączone z edycji przez panel." />
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {tab === 'settings' && (
         <>
@@ -288,6 +342,8 @@ export function ConfigPage() {
                               <div className="flex flex-col items-end gap-1 shrink-0">
                                 {entry.changed && <span className="badge badge-warning badge-xs">zmienione</span>}
                                 {entry.immutable && <span className="badge badge-ghost badge-xs">read-only</span>}
+                                {(entry as any).restartRequired && <span className="badge badge-warning badge-xs">restart</span>}
+                                {!(entry as any).editable && (entry as any).excludedReason && <span className="badge badge-ghost badge-xs" title={String((entry as any).excludedReason)}>wyłączone</span>}
                                 <span className="badge badge-outline badge-xs">{entry.type}</span>
                               </div>
                             </div>

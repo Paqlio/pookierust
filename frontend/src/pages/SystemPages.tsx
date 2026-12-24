@@ -17,11 +17,20 @@ export function ModulesPage() {
   const { selectedGuildId, hasPermission, pushToast } = useApp();
   const apiState = useApi<any>(selectedGuildId && hasPermission('diagnostics.view') ? `/api/v1/guilds/${selectedGuildId}/admin-suite` : null, { live: true, refreshMs: 15000 });
   const [busy, setBusy] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const modules: any[] = useMemo(() => apiState.data?.modules || [], [apiState.data]);
+  const filtered = useMemo(() => modules.filter(module => {
+    const status = String(module.status || '').toUpperCase();
+    if (statusFilter && status !== statusFilter) return false;
+    if (!query.trim()) return true;
+    const haystack = `${module.name} ${module.category} ${module.description} ${module.lastError || ''} ${(module.configIssues || []).join(' ')}`.toLowerCase();
+    return haystack.includes(query.trim().toLowerCase());
+  }), [modules, query, statusFilter]);
   if (!hasPermission('diagnostics.view')) return <ErrorState permission />;
   if (apiState.error) return <ErrorState error={apiState.error} onRetry={apiState.reload} />;
   if (apiState.loading && !apiState.data) return <LoadingState />;
   const data = apiState.data || {};
-  const modules: any[] = data.modules || [];
   const canManage = hasPermission('diagnostics.manage');
   const restart = async (name: string) => {
     setBusy(name);
@@ -32,28 +41,63 @@ export function ModulesPage() {
     } catch (error) { pushToast(error instanceof Error ? error.message : 'Błąd restartu modułu.', 'error'); }
     finally { setBusy(null); }
   };
+  const toggle = async (name: string, enable: boolean) => {
+    setBusy(name);
+    try {
+      const response = await apiJson.post<any>(`/api/v1/guilds/${selectedGuildId}/admin-suite/modules/${encodeURIComponent(name)}/${enable ? 'enable' : 'disable'}`, {});
+      pushToast(enable ? `Moduł ${name} włączony (${String(response.state || '').toLowerCase()}).` : `Moduł ${name} wyłączony.`, 'success');
+      apiState.reload();
+    } catch (error) { pushToast(error instanceof Error ? error.message : 'Nie udało się zmienić stanu modułu.', 'error'); }
+    finally { setBusy(null); }
+  };
+  const healthy = modules.filter(module => ['HEALTHY', 'DEGRADED'].includes(String(module.status))).length;
+  const attention = modules.filter(module => ['MISCONFIGURED', 'MISSING_PERMISSIONS', 'DEPENDENCY_UNAVAILABLE', 'ERROR'].includes(String(module.status))).length;
+  const disabled = modules.filter(module => String(module.status) === 'DISABLED').length;
+  const issueSummary = (row: any) => {
+    const issues: string[] = [...(row.configIssues || []), ...(row.missingPermissions || []).map((perm: string) => `Brak uprawnień: ${perm}`)];
+    const depStates = row.dependencyStates || {};
+    Object.entries(depStates).forEach(([dep, state]) => {
+      if (!['HEALTHY', 'DEGRADED'].includes(String(state))) issues.push(`Zależność ${dep}: ${String(state).toLowerCase()}`);
+    });
+    return issues;
+  };
   return (
     <div>
-      <PageHeader title="Modules" description="Menedżer modułów: status, czas startu, błędy, zależności, restart i diagnostyka. Moduły wymagane przez inne funkcje są oznaczone w zależnościach."
+      <PageHeader title="Modules" description="Module Health Center: statusy HEALTHY / DEGRADED / DISABLED / MISCONFIGURED / MISSING_PERMISSIONS / DEPENDENCY_UNAVAILABLE / ERROR, konfiguracja, uprawnienia Discord, zależności, restart i włączanie/wyłączanie modułów."
         actions={<button type="button" className="btn btn-sm btn-ghost" onClick={apiState.reload}><RefreshCw size={14} className={apiState.refreshing ? 'animate-spin' : ''} /> Odśwież</button>} />
       <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 mb-3">
-        <StatCard label="Moduły" value={modules.length} hint={`Aktywne: ${modules.filter(module => String(module.status).toLowerCase() === 'healthy').length}`} />
+        <StatCard label="Moduły" value={modules.length} hint={`Sprawne: ${healthy}`} />
+        <StatCard label="Wymagają uwagi" value={attention} tone={attention > 0 ? 'warning' : 'success'} hint="błędna konfiguracja / uprawnienia / zależności / błąd" />
+        <StatCard label="Wyłączone" value={disabled} tone={disabled > 0 ? 'warning' : 'default'} />
         <StatCard label="Otwarte błędy" value={formatNumber(data.openErrors)} tone={Number(data.openErrors) > 0 ? 'warning' : 'success'} />
-        <StatCard label="Status runtime" value={<StatusIndicator status={data.runtimeStatus === 'CONNECTED' ? 'healthy' : 'offline'} label={data.runtimeStatus === 'CONNECTED' ? 'Connected' : 'Offline'} />} />
-        <StatCard label="Gateways ping" value={data.gatewayPing >= 0 ? `${data.gatewayPing} ms` : 'niedostępne'} icon={<Wifi size={16} />} />
-        <StatCard label="Pamięć procesu" value={formatBytes(data.memoryUsed)} hint={`Limit: ${formatBytes(data.memoryMax)}`} icon={<MemoryStick size={16} />} />
+        <StatCard label="Status runtime" value={<StatusIndicator status={data.runtimeStatus === 'CONNECTED' ? 'healthy' : 'offline'} label={data.runtimeStatus === 'CONNECTED' ? 'Connected' : 'Offline'} />} hint={`Gateway: ${data.gatewayPing >= 0 ? `${data.gatewayPing} ms` : 'niedostępne'}`} icon={<Wifi size={16} />} />
       </div>
+      <FilterBar onReset={() => { setQuery(''); setStatusFilter(''); }}>
+        <div className="grow min-w-64"><span className="label-text text-[11px] mb-1 block">Szukaj modułu (nazwa, kategoria, opis, błąd)</span><SearchInput value={query} onChange={setQuery} placeholder="np. kolekcja, wrapped, panel www" /></div>
+        <FormField label="Status"><select className="select select-bordered select-sm" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+          <option value="">Wszystkie statusy</option>
+          {['HEALTHY', 'DEGRADED', 'DISABLED', 'MISCONFIGURED', 'MISSING_PERMISSIONS', 'DEPENDENCY_UNAVAILABLE', 'ERROR', 'STOPPED'].map(status => <option key={status} value={status}>{status}</option>)}
+        </select></FormField>
+      </FilterBar>
       <div className="panel p-4">
-        <DataTable tableId="modules" rows={modules} rowKey={(row: any) => String(row.name)} exportName="modules.json" columns={[
-          { key: 'name', header: 'Moduł' }, { key: 'status', header: 'Status', render: (row: any) => <StatusIndicator status={String(row.status || 'healthy')} /> },
-          { key: 'dependencies', header: 'Zależności', render: (row: any) => (row.dependencies || []).length ? (row.dependencies as string[]).map(dep => <span key={dep} className="badge badge-outline badge-xs mr-1">{dep}</span>) : <span className="text-base-content/40">brak</span> },
-          { key: 'startedAt', header: 'Ostatnia aktywność', render: (row: any) => row.startedAt ? formatDate(row.startedAt, 'long') : '—' },
+        <DataTable tableId="modules" rows={filtered} rowKey={(row: any) => String(row.name)} exportName="modules.json" columns={[
+          { key: 'name', header: 'Moduł', render: (row: any) => <div><div className="font-medium">{row.name} {row.category && <span className="badge badge-outline badge-xs ml-1">{row.category}</span>}</div><div className="text-[11px] text-base-content/50">{row.description}</div></div> },
+          { key: 'status', header: 'Status', render: (row: any) => <StatusIndicator status={String(row.status || 'unknown')} /> },
+          { key: 'config', header: 'Konfiguracja / uprawnienia / zależności', render: (row: any) => { const issues = issueSummary(row); return issues.length ? <ul className="text-[11px] text-warning space-y-0.5 max-w-72">{issues.slice(0, 4).map((issue: string) => <li key={issue}>• {issue}</li>)}{issues.length > 4 && <li>… +{issues.length - 4}</li>}</ul> : <span className="text-[11px] text-success">OK</span>; } },
+          { key: 'dependencies', header: 'Zależności', render: (row: any) => (row.dependencies || []).length ? (row.dependencies as string[]).map(dep => { const state = row.dependencyStates?.[dep]; return <span key={dep} className={cx('badge badge-outline badge-xs mr-1 mb-0.5', state && !['HEALTHY', 'DEGRADED'].includes(String(state)) && 'badge-error')}>{dep}{state ? `: ${String(state).toLowerCase()}` : ''}</span>; }) : <span className="text-base-content/40">brak</span> },
+          { key: 'startedAt', header: 'Start modułu', render: (row: any) => row.startedAt ? formatDate(row.startedAt, 'long') : '—' },
           { key: 'startupMillis', header: 'Start (ms)', align: 'right', render: (row: any) => formatNumber(row.startupMillis) },
           { key: 'errorCount', header: 'Błędy', align: 'right' },
-          { key: 'lastError', header: 'Ostatni błąd', render: (row: any) => row.lastError ? <span className="text-error text-xs break-words">{row.lastError}</span> : '—' },
-        ]} rowActions={(row: any) => canManage && row.restartable ? <button type="button" className="btn btn-ghost btn-xs" disabled={busy === row.name} onClick={() => void restart(row.name)}><RotateCw size={12} className={busy === row.name ? 'animate-spin' : ''} /> Restart</button> : <span className="text-[10px] text-base-content/40">{canManage ? '—' : 'read-only'}</span>} emptyTitle="Brak modułów" />
+          { key: 'lastError', header: 'Ostatni komunikat', render: (row: any) => row.lastError ? <span className={cx('text-xs break-words', ['MISCONFIGURED', 'DISABLED'].includes(String(row.status)) ? 'text-warning' : 'text-error')}>{row.lastError}</span> : '—' },
+        ]} rowActions={(row: any) => (
+          <div className="flex flex-wrap gap-1">
+            {canManage && row.restartable && row.enabled !== false && <button type="button" className="btn btn-ghost btn-xs" disabled={busy === row.name} onClick={() => void restart(row.name)}><RotateCw size={12} className={busy === row.name ? 'animate-spin' : ''} /> Restart</button>}
+            {canManage && <button type="button" className={cx('btn btn-xs', row.enabled === false ? 'btn-outline' : 'btn-ghost text-error')} disabled={busy === row.name} onClick={() => void toggle(row.name, row.enabled === false)}>{row.enabled === false ? 'Włącz' : 'Wyłącz'}</button>}
+            {!canManage && <span className="text-[10px] text-base-content/40">read-only</span>}
+          </div>
+        )} emptyTitle="Brak modułów" emptyHint="Zmień filtry lub odśwież listę." />
       </div>
-      {!canManage && <div className="mt-2 text-xs text-base-content/50">Restart modułów wymaga uprawnienia `diagnostics.manage`. Zmiany są wykonywane przez istniejący ModuleManager i nie modyfikują danych modułów.</div>}
+      {!canManage && <div className="mt-2 text-xs text-base-content/50">Restart i włączanie/wyłączanie modułów wymaga uprawnienia <code className="app-code">diagnostics.manage</code>. Stan wyłączenia jest zapisywany w <code className="app-code">module-config.json</code>.</div>}
     </div>
   );
 }
@@ -61,9 +105,22 @@ export function ModulesPage() {
 interface MetricSample { t: number; cpu: number; ramPercent: number; ping: number; renderPending: number; memory: number; }
 
 export function DiagnosticsPage() {
-  const { selectedGuildId, hasPermission, status, liveStatus, connection, refreshStatus, preferences, updatePreferences } = useApp();
+  const { selectedGuildId, hasPermission, status, liveStatus, connection, refreshStatus, preferences, updatePreferences, pushToast } = useApp();
   const healthApi = useApi<any>(selectedGuildId && hasPermission('system.view') ? `/api/v1/guilds/${selectedGuildId}/system/health` : null, { live: false });
-  const taskApi = useApi<any>(selectedGuildId && hasPermission('diagnostics.view') ? `/api/v1/guilds/${selectedGuildId}/admin-suite/tasks` : null, { live: false });
+  const taskApi = useApi<any>(selectedGuildId && hasPermission('diagnostics.view') ? `/api/v1/guilds/${selectedGuildId}/admin-suite/tasks` : null, { live: true, refreshMs: 10000 });
+  const databaseApi = useApi<any>(selectedGuildId && hasPermission('diagnostics.view') ? `/api/v1/guilds/${selectedGuildId}/admin-suite/database` : null, { live: false });
+  const [taskBusy, setTaskBusy] = useState<string | null>(null);
+  const runTask = async (id: string, name: string) => {
+    setTaskBusy(id);
+    try {
+      const result = await apiJson.post<any>(`/api/v1/guilds/${selectedGuildId}/admin-suite/tasks/${encodeURIComponent(id)}/run`, {});
+      pushToast(`Uruchomiono zadanie „${result.name || name}” (${formatMs(result.durationMs)}).`, 'success');
+      taskApi.reload();
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : 'Nie udało się uruchomić zadania.', 'error');
+      taskApi.reload();
+    } finally { setTaskBusy(null); }
+  };
   const [samples, setSamples] = useState<MetricSample[]>([]);
   const [period, setPeriod] = useState<number>(Number((preferences.tablePreferences as any)?.diagnostics?.period || 60));
   const [intervalSeconds, setIntervalSeconds] = useState<number>(5);
@@ -101,6 +158,9 @@ export function DiagnosticsPage() {
   const latency = metrics.latency || {};
   const health = healthApi.data || {};
   const tasks: any[] = taskApi.data?.items || [];
+  const taskSummary = taskApi.data?.summary || {};
+  const database = databaseApi.data || null;
+  const canManageDiagnostics = hasPermission('diagnostics.manage');
   const processCpu = Number(process.cpuPercent ?? status?.cpuPercent ?? 0);
   const processRam = Number(process.memoryUsed ?? status?.memoryUsed ?? 0);
   const processMax = Number(process.memoryTotal ?? status?.memoryMax ?? 0);
@@ -171,10 +231,43 @@ export function DiagnosticsPage() {
           <div className="mt-2 text-xs text-base-content/55">Schema: <b>{health.schema?.currentVersion ?? status?.schemaVersion ?? '—'}</b> • Katalog danych: <code className="app-code">{health.dataFolder || '—'}</code></div>
         </div>
         <div className="panel p-4">
-          <h3 className="font-semibold text-sm mb-2">Zadania systemowe / scheduler</h3>
-          <DataTable tableId="diagnostics-tasks" rows={tasks} rowKey={(row: any) => String(row.id)} columns={[{ key: 'name', header: 'Zadanie' }, { key: 'module', header: 'Moduł' }, { key: 'description', header: 'Opis' }, { key: 'intervalSeconds', header: 'Interwał', align: 'right', render: (row: any) => row.intervalSeconds ? `${row.intervalSeconds}s` : '—' }]} emptyTitle="Brak zadań" />
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h3 className="font-semibold text-sm">Scheduler zadań ({formatNumber(taskSummary.total ?? tasks.length)})</h3>
+            <span className="text-[11px] text-base-content/50">Uruchomione: {formatNumber(taskSummary.running ?? 0)} • błędy: {formatNumber(taskSummary.lastError ?? 0)} • ręczne: {formatNumber(taskSummary.manual ?? 0)}</span>
+          </div>
+          <DataTable tableId="diagnostics-tasks" rows={tasks} rowKey={(row: any) => String(row.id)} exportName="scheduler.json" columns={[
+            { key: 'name', header: 'Zadanie', render: (row: any) => <div><div className="font-medium">{row.name}</div><div className="text-[11px] text-base-content/50"><code className="app-code">{row.id}</code> • {row.module}</div></div> },
+            { key: 'description', header: 'Opis' },
+            { key: 'intervalSeconds', header: 'Interwał', align: 'right', render: (row: any) => row.intervalSeconds ? formatMs(Number(row.intervalSeconds) * 1000) : '—' },
+            { key: 'lastStatus', header: 'Ostatni przebieg', render: (row: any) => <StatusIndicator status={row.running ? 'running' : String(row.lastStatus || 'idle')} /> },
+            { key: 'lastRunAt', header: 'Ostatnio / czas', render: (row: any) => row.lastRunAt ? <div className="text-[11px]"><div>{formatDate(row.lastRunAt, 'long')}</div><div className="text-base-content/50">{row.lastDurationMs !== null && row.lastDurationMs !== undefined ? formatMs(row.lastDurationMs) : '—'} • {row.lastTrigger}</div></div> : '—' },
+            { key: 'nextRunAt', header: 'Następny plan', render: (row: any) => row.intervalSeconds ? (row.running ? 'w trakcie…' : `~${formatMs(Number(row.intervalSeconds) * 1000)} po ostatnim` ) : '—' },
+            { key: 'runCount', header: 'Przebiegi / błędy', align: 'right', render: (row: any) => `${formatNumber(row.runCount)} / ${formatNumber(row.errorCount)}` },
+            { key: 'lastError', header: 'Ostatni błąd', render: (row: any) => row.lastError ? <span className="text-error text-xs break-words">{row.lastError}</span> : '—' },
+          ]} rowActions={(row: any) => row.manual ? <button type="button" className="btn btn-ghost btn-xs" disabled={!canManageDiagnostics || taskBusy === row.id} onClick={() => void runTask(row.id, row.name)}><RefreshCw size={11} className={taskBusy === row.id ? 'animate-spin' : ''} /> Uruchom</button> : <span className="text-[10px] text-base-content/40">auto</span>} emptyTitle="Brak zadań" emptyHint="Rejestr scheduler jest pusty." />
           <div className="mt-2 text-[11px] text-base-content/50">Połączenie SSE: <StatusIndicator status={connection === 'connected' ? 'healthy' : connection === 'offline' ? 'offline' : 'degraded'} label={connection} /></div>
         </div>
+      </div>
+      <div className="panel p-4 mt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <h3 className="font-semibold text-sm">Integralność danych (SQLite + JSON)</h3>
+          <div className="flex items-center gap-2">
+            {database && <StatusIndicator status={database.ok ? 'healthy' : 'unhealthy'} label={database.ok ? 'OK' : 'Problemy'} />}
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => databaseApi.reload()}><RefreshCw size={12} className={databaseApi.refreshing ? 'animate-spin' : ''} /> Sprawdź ponownie</button>
+          </div>
+        </div>
+        {!database && <div className="text-xs text-base-content/50">Brak danych integralności.</div>}
+        {database && (
+          <>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+              <div className="rounded border border-base-300 p-2.5"><div className="text-base-content/50 text-[11px]">PRAGMA integrity_check</div><div className="font-medium mt-0.5 break-words">{database.sqlite?.available ? (database.sqlite.integrityCheck || []).join(', ') : 'niedostępne'}</div></div>
+              <div className="rounded border border-base-300 p-2.5"><div className="text-base-content/50 text-[11px]">foreign_key_check</div><div className="font-medium mt-0.5">{database.sqlite?.foreignKeyViolations ?? '—'} naruszeń</div></div>
+              <div className="rounded border border-base-300 p-2.5"><div className="text-base-content/50 text-[11px]">Baza SQLite</div><div className="font-medium mt-0.5">{formatBytes(database.sqlite?.sizeBytes)} {database.sqlite?.journalMode ? `• ${database.sqlite.journalMode}` : ''}</div><div className="text-[11px] text-base-content/50">{formatNumber((database.sqlite?.tables || []).length)} tabel • WAL {formatBytes(database.sqlite?.walSizeBytes)}</div></div>
+              <div className="rounded border border-base-300 p-2.5"><div className="text-base-content/50 text-[11px]">Pliki JSON</div><div className="font-medium mt-0.5">{formatNumber(database.jsonFiles?.count)} plików • {formatBytes(database.jsonFiles?.totalBytes)}</div><div className={cx('text-[11px]', (database.jsonFiles?.invalid || []).length ? 'text-error' : 'text-base-content/50')}>{(database.jsonFiles?.invalid || []).length ? `Niepoprawne: ${(database.jsonFiles?.invalid || []).join(', ')}` : 'Wszystkie poprawne'}</div></div>
+            </div>
+            <div className="text-[11px] text-base-content/50 mt-2">Ostatnie sprawdzenie: {database.checkedAt ? formatDate(database.checkedAt, 'long') : '—'} • Czas: {database.sqlite?.durationMs ?? 0} ms • Odzyskiwanie po starcie: {database.startupRecovery ? `wygaszone karty: ${database.startupRecovery.expiredRolls ?? 0}, czas ${database.startupRecovery.durationMs ?? 0} ms` : 'brak danych'} • Katalog: <code className="app-code">{database.jsonFiles?.dataDir || health.dataFolder || '—'}</code></div>
+          </>
+        )}
       </div>
     </div>
   );

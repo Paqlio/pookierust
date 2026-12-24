@@ -5,7 +5,7 @@ use std::sync::{Mutex, OnceLock};
 use serenity::all::{
     ButtonStyle, CommandInteraction, CommandOptionType, ComponentInteraction,
     ComponentInteractionDataKind, Context, CreateActionRow, CreateCommand, CreateCommandOption,
-    CreateInputText, CreateInteractionResponse, CreateLabel, CreateModal, CreateModalComponent,
+ CreateInputText, CreateLabel, CreateModal, CreateModalComponent,
     CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, InputTextStyle, LabelComponent,
     ModalComponent, ModalInteraction, Permissions,
 };
@@ -583,20 +583,20 @@ impl ButtonHandler for ProgressionButton {
             if let Some(item_id) = rest.strip_prefix("inv_use:") {
                 let input = CreateInputText::new(InputTextStyle::Short, "quantity").placeholder("1").required(true).max_length(10).value("1");
                 let modal = CreateModal::new(format!("{PREFIX}modal:use:{item_id}"), "Użycie przedmiotu").components(vec![CreateModalComponent::Label(CreateLabel::input_text("Ilość (potwierdź użycie)", input))]);
-                let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             if let Some(item_id) = rest.strip_prefix("inv_transfer:") {
                 let user_input = CreateInputText::new(InputTextStyle::Short, "target").placeholder("ID użytkownika lub @wzmianka").required(true).max_length(40);
                 let qty_input = CreateInputText::new(InputTextStyle::Short, "quantity").placeholder("1").required(true).max_length(10).value("1");
                 let modal = CreateModal::new(format!("{PREFIX}modal:transfer:{item_id}"), "Przekazanie przedmiotu").components(vec![CreateModalComponent::Label(CreateLabel::input_text("Odbiorca", user_input)), CreateModalComponent::Label(CreateLabel::input_text("Ilość", qty_input))]);
-                let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             if let Some(item_id) = rest.strip_prefix("inv_sell:") {
                 let input = CreateInputText::new(InputTextStyle::Short, "quantity").placeholder("1").required(true).max_length(10).value("1");
                 let modal = CreateModal::new(format!("{PREFIX}modal:sell:{item_id}"), "Sprzedaż przedmiotu systemowi").components(vec![CreateModalComponent::Label(CreateLabel::input_text("Ilość (potwierdź sprzedaż)", input))]);
-                let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             if let Some(item_id) = rest.strip_prefix("inv_equip:") {
@@ -653,7 +653,7 @@ impl ButtonHandler for ProgressionButton {
             if rest == "inv_search" {
                 let input = CreateInputText::new(InputTextStyle::Short, "query").placeholder("Nazwa lub ID przedmiotu").required(false).max_length(60);
                 let modal = CreateModal::new(format!("{PREFIX}modal:search"), "Wyszukiwanie w ekwipunku").components(vec![CreateModalComponent::Label(CreateLabel::input_text("Szukaj", input))]);
-                let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             if rest == "inv_back" {
@@ -690,7 +690,7 @@ impl ButtonHandler for ProgressionButton {
                     comps.push(CreateModalComponent::Label(CreateLabel::input_text(label.to_string(), input)));
                 }
                 let modal = CreateModal::new(format!("{PREFIX}modal:auc_item"), "Aukcja przedmiotu — krok 1/2").components(comps);
-                let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             if rest == "auc_new_char" {
@@ -701,7 +701,7 @@ impl ButtonHandler for ProgressionButton {
                     comps.push(CreateModalComponent::Label(CreateLabel::input_text(label.to_string(), input)));
                 }
                 let modal = CreateModal::new(format!("{PREFIX}modal:auc_char"), "Aukcja postaci — krok 1/2").components(comps);
-                let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             if let Some(rest) = rest.strip_prefix("auc_new_item:") {
@@ -714,7 +714,7 @@ impl ButtonHandler for ProgressionButton {
                     comps.push(CreateModalComponent::Label(CreateLabel::input_text(label.to_string(), input)));
                 }
                 let modal = CreateModal::new(format!("{PREFIX}modal:auc_item_id:{item_id}"), "Aukcja przedmiotu — krok 1/2").components(comps);
-                let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             if let Some(token) = rest.strip_prefix("auc_create_cancel:") {
@@ -764,7 +764,7 @@ impl ButtonHandler for ProgressionButton {
                 let reserve = CreateInputText::new(InputTextStyle::Short, "amount").placeholder("Kwota oferty").required(true).max_length(18);
                 let auto = CreateInputText::new(InputTextStyle::Short, "auto_max").placeholder("Maksymalna kwota auto-licytacji (0 = wyłącz)").required(false).max_length(18).value("0");
                 let modal = CreateModal::new(format!("{PREFIX}modal:bid:{auction_id}"), "Złożenie oferty").components(vec![CreateModalComponent::Label(CreateLabel::input_text("Kwota oferty", reserve)), CreateModalComponent::Label(CreateLabel::input_text("Maksymalna kwota automatycznej licytacji", auto))]);
-                let _ = interaction.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await;
+                crate::utils::interaction::respond_modal(ctx, interaction, modal).await;
                 return;
             }
             if let Some(auction_id) = rest.strip_prefix("auc_buy_ask:") {
