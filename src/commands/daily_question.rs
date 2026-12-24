@@ -1,47 +1,9 @@
 use std::time::Duration;
 
-use serenity::all::{
-    CommandInteraction, Context, CreateCommand, CreateComponent, CreateMessage, MessageFlags,
-};
+use serenity::all::{Context, CreateComponent, CreateMessage, MessageFlags};
 
-use crate::core::{BoxFuture, CommandRegistration, SlashCommand};
 use crate::storage::questions::Question;
 use crate::ui;
-use crate::utils::interaction::{defer, edit_panel, is_admin, reply_panel};
-
-struct QuestionCommand;
-
-impl SlashCommand for QuestionCommand {
-    fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("pytanie").description("Opublikuj pytanie dnia poza harmonogramem (Admin)")
-    }
-
-    fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            if !is_admin(command) {
-                reply_panel(ctx, command, ui::error("Brak uprawnien.").footer(), true).await;
-                return;
-            }
-            defer(ctx, command, true).await;
-            match publish_random(ctx, true).await {
-                Ok(channel_id) => {
-                    let panel = ui::success("Pytanie wyslane")
-                        .text(format!("Opublikowano na kanale <#{channel_id}>."))
-                        .footer();
-                    edit_panel(ctx, command, panel).await;
-                }
-                Err(err) => {
-                    let panel = ui::error("Nie udalo sie wyslac pytania").text(err).footer();
-                    edit_panel(ctx, command, panel).await;
-                }
-            }
-        })
-    }
-}
-
-inventory::submit! {
-    CommandRegistration { create: || Box::new(QuestionCommand) }
-}
 
 pub async fn publish_random(ctx: &Context, scheduled: bool) -> Result<String, String> {
     let state = crate::state::state();

@@ -76,8 +76,8 @@ pub struct InvitesCommand;
 
 impl SlashCommand for InvitesCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("invites")
-            .description("Pokazuje statystyki zaproszeń użytkownika")
+        CreateCommand::new("zaproszenia")
+            .description("Pokaż statystyki zaproszeń użytkownika")
             .add_option(CreateCommandOption::new(
                 CommandOptionType::User,
                 "uzytkownik",
@@ -145,7 +145,7 @@ pub struct InviteTopCommand;
 
 impl SlashCommand for InviteTopCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("invitetop").description("Ranking zapraszających (Top 10)")
+        CreateCommand::new("top-zaproszen").description("Ranking osób z największą liczbą zaproszeń")
     }
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
@@ -206,7 +206,7 @@ pub struct AddInvitesCommand;
 impl SlashCommand for AddInvitesCommand {
     fn build(&self) -> CreateCommand<'static> {
         CreateCommand::new("dodajzaproszenia")
-            .description("Dodaje bonusowe zaproszenia użytkownikowi (administrator)")
+            .description("Dodaj bonusowe zaproszenia użytkownikowi")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::User, "osoba", "Użytkownik")
                     .required(true),

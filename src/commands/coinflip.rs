@@ -21,9 +21,9 @@ struct CoinCommand {
 
 impl SlashCommand for CoinCommand {
     fn build(&self) -> CreateCommand<'static> {
-        if self.name == "coinflip" {
-            CreateCommand::new("coinflip")
-                .description("Rzut monetą - orzeł czy reszka?")
+        if self.name == "rzut" {
+            CreateCommand::new("rzut")
+                .description("Rzuć monetą i sprawdź, czy trafiłeś")
                 .add_option(
                     CreateCommandOption::new(CommandOptionType::String, "wybor", "Twój typ (opcjonalnie)")
                         .add_string_choice("Orzeł", "ORZEL")
@@ -37,14 +37,14 @@ impl SlashCommand for CoinCommand {
                 )
         } else {
             CreateCommand::new("moneta")
-                .description("Statystyki rzutów monetą")
+                .description("Pokaż statystyki rzutów monetą")
                 .add_option(CreateCommandOption::new(CommandOptionType::User, "uzytkownik", "Czyje statystyki pokazać"))
         }
     }
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if self.name == "coinflip" {
+            if self.name == "rzut" {
                 handle_coinflip(ctx, command).await;
             } else {
                 handle_moneta(ctx, command).await;
@@ -54,7 +54,7 @@ impl SlashCommand for CoinCommand {
 }
 
 inventory::submit! {
-    CommandRegistration { create: || Box::new(CoinCommand { name: "coinflip" }) }
+    CommandRegistration { create: || Box::new(CoinCommand { name: "rzut" }) }
 }
 inventory::submit! {
     CommandRegistration { create: || Box::new(CoinCommand { name: "moneta" }) }

@@ -83,6 +83,42 @@ pub fn warning_panel(title: &str, text: &str) -> Panel {
     warn(title).text(text).footer()
 }
 
+pub fn cooldown_panel(seconds: u64) -> Panel {
+    warn("Chwilkę!")
+        .text(format!("Kolejna próba będzie możliwa za **{seconds} s**."))
+        .footer()
+}
+
+pub fn no_permission_panel(permission: Option<&str>) -> Panel {
+    let mut panel = error("Brak uprawnień");
+    if let Some(permission) = permission.filter(|value| !value.trim().is_empty()) {
+        panel = panel.text(format!("Wymagane uprawnienie: **{permission}**."));
+    } else {
+        panel = panel.text("Nie masz wystarczających uprawnień do wykonania tej operacji.");
+    }
+    panel.footer()
+}
+
+pub fn no_results_panel(title: &str, hint: &str) -> Panel {
+    warn(title).text(hint).footer()
+}
+
+pub fn unavailable_panel(module: &str) -> Panel {
+    error("Moduł niedostępny")
+        .text(format!(
+            "Moduł **{module}** jest chwilowo niedostępny. Spróbuj ponownie za chwilę."
+        ))
+        .footer()
+}
+
+pub fn confirm_panel(title: &str, text: &str) -> Panel {
+    success(title).text(text).footer()
+}
+
+pub fn loading_panel(title: &str) -> Panel {
+    brand(title).text("Przetwarzam żądanie…").footer()
+}
+
 pub fn brand_name() -> String {
     brand_display_name(&crate::config_shared()).to_string()
 }

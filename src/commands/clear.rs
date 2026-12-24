@@ -17,8 +17,8 @@ struct ClearCommand;
 
 impl SlashCommand for ClearCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("clear")
-            .description("Usuń wybraną liczbę wiadomości z czatu (Admin)")
+        CreateCommand::new("wyczysc")
+            .description("Usuń wybraną liczbę wiadomości z kanału")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::Integer,

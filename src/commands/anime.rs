@@ -29,7 +29,7 @@ use crate::utils::anilist;
 use crate::utils::interaction::{
     actor_id, autocomplete_query, component_defer, component_reply_panel, component_update_panel,
     defer, edit_panel, integer_option, is_admin, reply_panel, respond_autocomplete,
-    send_panel_to_channel, string_option, subcommand, subcommand_group,
+    send_panel_to_channel, string_option, subcommand,
 };
 use crate::utils::translate;
 
@@ -2548,7 +2548,7 @@ fn build_watchlist_panel(user_id: &str) -> Panel {
         .text("## Twoja watchlista\n-# Prywatna lista widoczna tylko dla Ciebie.");
     if entries.is_empty() {
         panel = panel.separator().text(
-            "Watchlista jest pusta. Dodaj anime z panelu szczegolow albo komenda `/watchlist`.",
+            "Watchlista jest pusta. Dodaj anime z panelu szczegółów albo komendą `/anime obserwowane`.",
         );
     } else {
         let mut text = String::new();
@@ -2764,21 +2764,10 @@ async fn handle_anime(ctx: &serenity::all::Context, command: &CommandInteraction
     let tz = parse_tz(&settings.timezone);
     let today = today_in(tz);
     let per_page = settings.per_page as i64;
-    let group = subcommand_group(command);
     let (sub, _options) = subcommand(command).unwrap_or(("", &[]));
 
-    if group == Some("admin") {
-        handle_admin(ctx, command, sub).await;
-        return;
-    }
-
-    if sub.is_empty() {
-        handle_legacy_slash(ctx, command).await;
-        return;
-    }
-
     match sub {
-        "dzisiaj" => {
+        "panel" | "" => {
             send_browse(
                 ctx,
                 command,
@@ -2787,59 +2776,58 @@ async fn handle_anime(ctx: &serenity::all::Context, command: &CommandInteraction
             )
             .await;
         }
-        "jutro" => {
-            send_browse(
-                ctx,
-                command,
-                AnimeView::schedule("tomorrow", Some(today + ChronoDuration::days(1)), per_page),
-                true,
-            )
-            .await;
+        "premiery" => {
+            let view = match string_option(command, "dzien").as_deref() {
+                Some("jutro") => {
+                    AnimeView::schedule("tomorrow", Some(today + ChronoDuration::days(1)), per_page)
+                }
+                Some("wczoraj") => {
+                    AnimeView::schedule("yesterday", Some(today - ChronoDuration::days(1)), per_page)
+                }
+                Some("tydzien") => AnimeView::schedule("week", Some(today), per_page),
+                _ => AnimeView::schedule("today", Some(today), per_page),
+            };
+            send_browse(ctx, command, view, true).await;
         }
-        "tydzien" => {
+        "popularne" => {
+            let key = match string_option(command, "sortowanie").as_deref() {
+                Some("trending") => "trending",
+                Some("oceny") => "top",
+                _ => "popular",
+            };
             send_browse(
                 ctx,
                 command,
-                AnimeView::schedule("week", Some(today), per_page),
+                AnimeView::schedule(key, Some(today), per_page),
                 true,
             )
             .await;
         }
         "sezon" => {
-            let season = string_option(command, "sezon")
-                .or_else(|| string_option(command, "season"))
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| current_season().to_string());
-            let year = integer_option(command, "rok").unwrap_or(0);
-            let mut view = AnimeView::schedule("season", None, per_page);
-            view.season = Some(season);
-            view.year = if year > 0 { year } else { today.year() as i64 };
-            view.sort = "POPULARITY_DESC".to_string();
-            send_browse(ctx, command, view, true).await;
+            handle_sezon(ctx, command).await;
         }
-        "trending" => {
-            send_browse(
-                ctx,
-                command,
-                AnimeView::schedule("trending", Some(today), per_page),
-                true,
-            )
-            .await;
+        "obserwowane" => {
+            handle_watchlist(ctx, command).await;
         }
-        "rekomendacja" => {
-            send_browse(
-                ctx,
-                command,
-                AnimeView::schedule("recommendation", Some(today), per_page),
-                true,
-            )
-            .await;
+        "polec" => {
+            handle_polec(ctx, command).await;
+        }
+        "quiz" => {
+            let mode = if string_option(command, "tryb").as_deref() == Some("opening") {
+                "opening"
+            } else {
+                "emoji"
+            };
+            start_quiz_round(ctx, command, mode).await;
+        }
+        "quiztop" => {
+            handle_quiztop(ctx, command).await;
         }
         "szukaj" => {
             let term = string_option(command, "fraza").unwrap_or_default();
             if term.trim().is_empty() {
                 let panel = ui::warn("Wyszukiwanie")
-                    .text("Podaj fraze do wyszukania.")
+                    .text("Podaj frazę do wyszukania.")
                     .footer();
                 reply_panel(ctx, command, panel, true).await;
                 return;
@@ -2864,10 +2852,11 @@ async fn handle_anime(ctx: &serenity::all::Context, command: &CommandInteraction
     }
 }
 
+#[allow(dead_code)]
 async fn handle_legacy_slash(ctx: &serenity::all::Context, command: &CommandInteraction) {
     if !is_admin(command) {
-        let panel = ui::error("Brak uprawnien.")
-            .text("Publikacja harmonogramu wymaga uprawnien administratora.");
+        let panel = ui::error("Brak uprawnień.")
+            .text("Publikacja harmonogramu wymaga uprawnień administratora.");
         reply_panel(ctx, command, panel, true).await;
         return;
     }
@@ -2875,12 +2864,12 @@ async fn handle_legacy_slash(ctx: &serenity::all::Context, command: &CommandInte
     let result = scheduler_publish(ctx, command.guild_id, true).await;
     let panel = if result.status == "success" {
         ui::success("Harmonogram opublikowany").text(format!(
-            "Wyslano **{}** premier na kanal <#{}>.\n-# Wybrano panel z {}.",
+            "Wysłano **{}** premier na kanał <#{}>.\n-# Wybrano panel z {}.",
             result.count, result.channel_id, result.schedule_date
         ))
     } else {
-        ui::error("Publikacja nie powiodla sie").text(if result.error.trim().is_empty() {
-            "Nieznany blad."
+        ui::error("Publikacja nie powiodła się").text(if result.error.trim().is_empty() {
+            "Nieznany błąd."
         } else {
             result.error.as_str()
         })
@@ -2888,81 +2877,376 @@ async fn handle_legacy_slash(ctx: &serenity::all::Context, command: &CommandInte
     edit_panel(ctx, command, panel).await;
 }
 
-async fn handle_admin(ctx: &serenity::all::Context, command: &CommandInteraction, sub: &str) {
-    if !is_admin(command) {
-        let panel = ui::error("Brak uprawnien")
-            .text("Operacje administracyjne wymagaja uprawnien administratora.");
-        reply_panel(ctx, command, panel, true).await;
-        return;
+const ANIME_ADMIN_PREFIX: &str = "animeadmin:";
+
+fn anime_admin_panel() -> Panel {
+    let state = crate::state::state();
+    let settings = state.anime.settings();
+    let channel = if settings.channel_id.trim().is_empty() {
+        crate::config_snapshot().anime_channel
+    } else {
+        settings.channel_id.clone()
+    };
+    let channel_text = if channel.trim().is_empty() {
+        "`nie ustawiono`".to_string()
+    } else {
+        format!("<#{}>", channel.trim())
+    };
+    ui::brand("Administracja anime")
+        .text(
+            "## `📺`〡Zarządzanie modułem anime\nWybierz operację z przycisków poniżej. Panel jest prywatny.",
+        )
+        .separator()
+        .field("`📡`〡Kanał publikacji", channel_text)
+        .field(
+            "`⏰`〡Harmonogram",
+            format!(
+                "codziennie o **{:02}:{:02}** ({})",
+                settings.hour.clamp(0, 23),
+                settings.minute.clamp(0, 59),
+                settings.timezone
+            ),
+        )
+        .field(
+            "`🔄`〡Automatyczna aktualizacja",
+            if settings.auto_update {
+                format!("włączona (co {} min)", settings.update_minutes)
+            } else {
+                "wyłączona".to_string()
+            },
+        )
+        .small("Wszystkie akcje zapisują realny stan modułu i korzystają z klienta AniList.")
+        .buttons(vec![
+            ui::button(
+                format!("{ANIME_ADMIN_PREFIX}publish"),
+                "📤〡Publikuj harmonogram",
+                ButtonStyle::Primary,
+            ),
+            ui::button(
+                format!("{ANIME_ADMIN_PREFIX}refresh"),
+                "🔄〡Odśwież panel",
+                ButtonStyle::Primary,
+            ),
+            ui::button(
+                format!("{ANIME_ADMIN_PREFIX}preview"),
+                "👁️〡Podgląd",
+                ButtonStyle::Secondary,
+            ),
+            ui::button(
+                format!("{ANIME_ADMIN_PREFIX}status"),
+                "📊〡Status modułu",
+                ButtonStyle::Secondary,
+            ),
+            ui::button(
+                format!("{ANIME_ADMIN_PREFIX}cache"),
+                "🗄️〡Status cache",
+                ButtonStyle::Secondary,
+            ),
+            ui::button(
+                format!("{ANIME_ADMIN_PREFIX}test"),
+                "📨〡Test powiadomienia DM",
+                ButtonStyle::Secondary,
+            ),
+            ui::button(
+                format!("{ANIME_ADMIN_PREFIX}settings"),
+                "⚙️〡Ustawienia modułu",
+                ButtonStyle::Secondary,
+            ),
+        ])
+        .footer()
+}
+
+fn anime_admin_back_button() -> CreateActionRow<'static> {
+    CreateActionRow::buttons(vec![ui::button(
+        format!("{ANIME_ADMIN_PREFIX}panel"),
+        "◀ Wróć do panelu",
+        ButtonStyle::Secondary,
+    )])
+}
+
+struct AnimeAdminCommand;
+
+impl SlashCommand for AnimeAdminCommand {
+    fn build(&self) -> CreateCommand<'static> {
+        CreateCommand::new("anime-admin")
+            .description("Prywatny panel zarządzania modułem anime")
     }
-    let action = if sub.is_empty() { "status" } else { sub };
-    match action {
-        "publikuj" => {
-            defer(ctx, command, true).await;
-            let result = scheduler_publish(ctx, command.guild_id, true).await;
-            let panel = if result.status == "success" {
-                ui::success("Harmonogram opublikowany").text(format!(
-                    "Wyslano **{}** premier. Message ID: `{}`.",
-                    result.count, result.message_id
-                ))
-            } else {
-                ui::error("Publikacja nie powiodla sie").text(if result.error.trim().is_empty() {
-                    "Nieznany blad."
-                } else {
-                    result.error.as_str()
-                })
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a serenity::all::Context,
+        command: &'a CommandInteraction,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if !is_admin(command) {
+                reply_panel(
+                    ctx,
+                    command,
+                    ui::error("Brak uprawnień")
+                        .text("Panel administracyjny anime wymaga uprawnień administratora.")
+                        .footer(),
+                    true,
+                )
+                .await;
+                return;
+            }
+            reply_panel(ctx, command, anime_admin_panel(), true).await;
+        })
+    }
+}
+
+struct AnimeAdminButton;
+
+fn component_admin(interaction: &ComponentInteraction) -> bool {
+    interaction
+        .member
+        .as_ref()
+        .and_then(|member| member.permissions)
+        .is_some_and(|permissions| {
+            permissions.contains(serenity::all::Permissions::ADMINISTRATOR)
+        })
+}
+
+impl ButtonHandler for AnimeAdminButton {
+    fn handle<'a>(
+        &'a self,
+        ctx: &'a serenity::all::Context,
+        interaction: &'a ComponentInteraction,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let id = interaction.data.custom_id.as_str();
+            let Some(action) = id.strip_prefix(ANIME_ADMIN_PREFIX) else {
+                return;
             };
-            edit_panel(ctx, command, panel).await;
-        }
-        "odswiez" => {
-            defer(ctx, command, true).await;
-            let result = scheduler_refresh(ctx).await;
-            let panel = if result.status == "success" {
-                ui::success("Panel odswiezony")
-                    .text("Zaktualizowano istniejaca wiadomosc bez wysylania nowej.")
-            } else {
-                ui::error("Nie udalo sie odswiezyc panelu").text(if result.error.trim().is_empty() {
-                    "Nieznany blad."
-                } else {
-                    result.error.as_str()
-                })
-            };
-            edit_panel(ctx, command, panel).await;
-        }
-        "podglad" => {
-            defer(ctx, command, true).await;
-            let settings = crate::state::state().anime.settings();
-            let tz = parse_tz(&settings.timezone);
-            let view = AnimeView::schedule("today", Some(today_in(tz)), settings.per_page as i64);
-            let icon = panel_icon(ctx);
-            match build_anime_panel(&view, &icon).await {
-                Ok((panel, _, _)) => edit_panel(ctx, command, panel).await,
-                Err(err) => {
-                    let message = if err.trim().is_empty() {
-                        "Nieznany blad.".to_string()
+            if !component_admin(interaction) {
+                let panel = ui::error("Brak uprawnień")
+                    .text("Ta operacja wymaga uprawnień administratora.")
+                    .footer();
+                component_reply_panel(ctx, interaction, panel, true).await;
+                return;
+            }
+            if action == "panel" {
+                component_defer(ctx, interaction).await;
+                component_update_panel(ctx, interaction, anime_admin_panel()).await;
+                return;
+            }
+            component_defer(ctx, interaction).await;
+            match action {
+                "publish" => {
+                    let result = scheduler_publish(ctx, interaction.guild_id, true).await;
+                    let panel = if result.status == "success" {
+                        ui::success("Harmonogram opublikowany")
+                            .text(format!(
+                                "Wysłano **{}** premier. Identyfikator wiadomości: `{}`.",
+                                result.count, result.message_id
+                            ))
+                            .row(anime_admin_back_button())
+                            .footer()
                     } else {
-                        err
+                        ui::error("Publikacja nie powiodła się")
+                            .text(if result.error.trim().is_empty() {
+                                "Nieznany błąd."
+                            } else {
+                                result.error.as_str()
+                            })
+                            .row(anime_admin_back_button())
+                            .footer()
                     };
-                    let panel = ui::error("Podglad nieudany").text(message);
-                    edit_panel(ctx, command, panel).await;
+                    component_update_panel(ctx, interaction, panel).await;
+                }
+                "refresh" => {
+                    let result = scheduler_refresh(ctx).await;
+                    let panel = if result.status == "success" {
+                        ui::success("Panel odświeżony")
+                            .text("Zaktualizowano istniejącą wiadomość bez wysyłania nowej.")
+                            .row(anime_admin_back_button())
+                            .footer()
+                    } else {
+                        ui::error("Nie udało się odświeżyć panelu")
+                            .text(if result.error.trim().is_empty() {
+                                "Nieznany błąd."
+                            } else {
+                                result.error.as_str()
+                            })
+                            .row(anime_admin_back_button())
+                            .footer()
+                    };
+                    component_update_panel(ctx, interaction, panel).await;
+                }
+                "preview" => {
+                    let settings = crate::state::state().anime.settings();
+                    let tz = parse_tz(&settings.timezone);
+                    let view = AnimeView::schedule(
+                        "today",
+                        Some(today_in(tz)),
+                        settings.per_page as i64,
+                    );
+                    let icon = panel_icon(ctx);
+                    match build_anime_panel(&view, &icon).await {
+                        Ok((panel, _, _)) => {
+                            component_update_panel(
+                                ctx,
+                                interaction,
+                                panel.row(anime_admin_back_button()),
+                            )
+                            .await;
+                        }
+                        Err(err) => {
+                            let panel = ui::error("Podgląd nieudany")
+                                .text(if err.trim().is_empty() {
+                                    "Nieznany błąd."
+                                } else {
+                                    err.as_str()
+                                })
+                                .row(anime_admin_back_button())
+                                .footer();
+                            component_update_panel(ctx, interaction, panel).await;
+                        }
+                    }
+                }
+                "status" => {
+                    let panel = build_status_panel()
+                        .row(anime_admin_back_button())
+                        .footer();
+                    component_update_panel(ctx, interaction, panel).await;
+                }
+                "cache" => {
+                    let status = anilist::status();
+                    let panel = ui::brand("Anime · status cache")
+                        .field(
+                            "`🗄️`〡Wpisy w cache",
+                            format!(
+                                "**{}** / {}",
+                                status.get("cacheSize").and_then(Value::as_i64).unwrap_or(0),
+                                status.get("maxCache").and_then(Value::as_i64).unwrap_or(0)
+                            ),
+                        )
+                        .field(
+                            "`🎯`〡Trafienia",
+                            format!(
+                                "**{}** ({}%)",
+                                status.get("hits").and_then(Value::as_i64).unwrap_or(0),
+                                status.get("hitRate").and_then(Value::as_f64).unwrap_or(0.0)
+                            ),
+                        )
+                        .field(
+                            "`❌`〡Pudła",
+                            format!(
+                                "**{}**",
+                                status.get("misses").and_then(Value::as_i64).unwrap_or(0)
+                            ),
+                        )
+                        .field(
+                            "`🌐`〡Zapytania AniList",
+                            format!(
+                                "**{}** (HTTP {})",
+                                status.get("requests").and_then(Value::as_i64).unwrap_or(0),
+                                status.get("lastStatus").and_then(Value::as_i64).unwrap_or(0)
+                            ),
+                        )
+                        .field(
+                            "`⚡`〡Ostatnie opóźnienie",
+                            format!(
+                                "`{} ms`",
+                                status
+                                    .get("lastLatencyMs")
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(0)
+                            ),
+                        )
+                        .small(if status
+                            .get("lastError")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()
+                        {
+                            "Brak błędów AniList.".to_string()
+                        } else {
+                            "Ostatni błąd AniList jest zapisany w logach.".to_string()
+                        })
+                        .row(anime_admin_back_button())
+                        .footer();
+                    component_update_panel(ctx, interaction, panel).await;
+                }
+                "test" => {
+                    let sent = send_test_notification(ctx, interaction.user.id.get()).await;
+                    let panel = if sent {
+                        ui::success("Wysłano test powiadomień")
+                            .text("Sprawdź wiadomości prywatne.")
+                            .row(anime_admin_back_button())
+                            .footer()
+                    } else {
+                        ui::error("Nie udało się wysłać testu")
+                            .text("Sprawdź, czy masz włączone wiadomości prywatne od serwera.")
+                            .row(anime_admin_back_button())
+                            .footer()
+                    };
+                    component_update_panel(ctx, interaction, panel).await;
+                }
+                "settings" => {
+                    let settings = crate::state::state().anime.settings();
+                    let panel = ui::brand("Anime · ustawienia modułu")
+                        .field(
+                            "`📡`〡Kanał publikacji",
+                            if settings.channel_id.trim().is_empty() {
+                                "`nie ustawiono`".to_string()
+                            } else {
+                                format!("<#{}>", settings.channel_id.trim())
+                            },
+                        )
+                        .field(
+                            "`🕘`〡Godzina publikacji",
+                            format!(
+                                "{:02}:{:02} • {}",
+                                settings.hour.clamp(0, 23),
+                                settings.minute.clamp(0, 59),
+                                settings.timezone
+                            ),
+                        )
+                        .field(
+                            "`🔄`〡Automatyczna aktualizacja",
+                            format!(
+                                "{} • co {} min",
+                                if settings.auto_update { "włączona" } else { "wyłączona" },
+                                settings.update_minutes
+                            ),
+                        )
+                        .field(
+                            "`🎨`〡Wygląd",
+                            format!(
+                                "akcent `{}` • okładki {} • gatunki {} • oceny {}",
+                                settings.accent_color,
+                                if settings.show_covers { "tak" } else { "nie" },
+                                if settings.show_genres { "tak" } else { "nie" },
+                                if settings.show_scores { "tak" } else { "nie" }
+                            ),
+                        )
+                        .field(
+                            "`🗂️`〡Formaty",
+                            settings.allowed_formats.join(", "),
+                        )
+                        .field(
+                            "`🔔`〡Powiadomienia",
+                            format!(
+                                "{} • przed premierą {} min • po premierze {} min",
+                                if settings.notifications_enabled { "włączone" } else { "wyłączone" },
+                                settings.notify_before_minutes,
+                                settings.notify_after_minutes
+                            ),
+                        )
+                        .small(
+                            "Pełna edycja ustawień jest dostępna w panelu WWW oraz komendą `/ustaw`.",
+                        )
+                        .row(anime_admin_back_button())
+                        .footer();
+                    component_update_panel(ctx, interaction, panel).await;
+                }
+                _ => {
+                    component_update_panel(ctx, interaction, anime_admin_panel()).await;
                 }
             }
-        }
-        "test" => {
-            defer(ctx, command, true).await;
-            let sent = send_test_notification(ctx, actor_id(command).get()).await;
-            let panel = if sent {
-                ui::success("Wyslano test powiadomien").text("Sprawdz wiadomosci prywatne.")
-            } else {
-                ui::error("Nie udalo sie wyslac testu")
-                    .text("Sprawdz, czy masz wlaczone DM od serwera.")
-            };
-            edit_panel(ctx, command, panel).await;
-        }
-        _ => {
-            defer(ctx, command, true).await;
-            edit_panel(ctx, command, build_status_panel()).await;
-        }
+        })
     }
 }
 
@@ -3540,10 +3824,11 @@ impl AutocompleteHandler for AnimeSearchAutocomplete {
             let Some(focused) = command.data.autocomplete() else {
                 return;
             };
-            if focused.name != "fraza" {
+            if !matches!(focused.name, "fraza" | "tytul") {
                 respond_autocomplete(ctx, command, Vec::new()).await;
                 return;
             }
+            let wants_id = focused.name == "tytul";
             let term = autocomplete_query(command);
             if term.trim().is_empty() {
                 respond_autocomplete(ctx, command, Vec::new()).await;
@@ -3558,45 +3843,12 @@ impl AutocompleteHandler for AnimeSearchAutocomplete {
                         format_label(&media.format),
                         short_title(&media.title, 75)
                     );
-                    (name.clone(), name)
-                })
-                .collect();
-            respond_autocomplete(ctx, command, choices).await;
-        })
-    }
-}
-
-struct WatchlistSearchAutocomplete;
-
-impl AutocompleteHandler for WatchlistSearchAutocomplete {
-    fn handle<'a>(
-        &'a self,
-        ctx: &'a serenity::all::Context,
-        command: &'a CommandInteraction,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let Some(focused) = command.data.autocomplete() else {
-                return;
-            };
-            if focused.name != "tytul" {
-                respond_autocomplete(ctx, command, Vec::new()).await;
-                return;
-            }
-            let term = autocomplete_query(command);
-            if term.trim().is_empty() {
-                respond_autocomplete(ctx, command, Vec::new()).await;
-                return;
-            }
-            let choices = autocomplete_media(&term)
-                .await
-                .into_iter()
-                .map(|media| {
-                    let name = format!(
-                        "[{}] {}",
-                        format_label(&media.format),
-                        short_title(&media.title, 75)
-                    );
-                    (name, media.id.to_string())
+                    let value = if wants_id {
+                        media.id.to_string()
+                    } else {
+                        name.clone()
+                    };
+                    (name, value)
                 })
                 .collect();
             respond_autocomplete(ctx, command, choices).await;
@@ -3608,12 +3860,6 @@ inventory::submit! {
     AutocompleteRegistration {
         name: "anime",
         create: || Box::new(AnimeSearchAutocomplete) as Box<dyn AutocompleteHandler>,
-    }
-}
-inventory::submit! {
-    AutocompleteRegistration {
-        name: "watchlist",
-        create: || Box::new(WatchlistSearchAutocomplete) as Box<dyn AutocompleteHandler>,
     }
 }
 
@@ -3772,6 +4018,7 @@ fn build_top_panel(sort: &str, items: &[TopItem], page: i64, icon: &str) -> Pane
         .footer()
 }
 
+#[allow(dead_code)]
 async fn handle_topanime(ctx: &serenity::all::Context, command: &CommandInteraction) {
     let sort = string_option(command, "sortowanie").unwrap_or_else(|| "POPULARITY_DESC".to_string());
     defer(ctx, command, false).await;
@@ -4205,7 +4452,7 @@ impl ButtonHandler for AnimeRandomButton {
                 let Some(state) = state else {
                     let panel = ui::warn("Nie mogę zmienić języka")
                         .text(
-                            "Ta wiadomość jest zbyt stara lub bot został zrestartowany. Uruchom `/polec` ponownie.",
+                            "Ta wiadomość jest zbyt stara lub bot został zrestartowany. Uruchom `/anime polec` ponownie.",
                         )
                         .footer();
                     component_reply_panel(ctx, interaction, panel, true).await;
@@ -5457,109 +5704,186 @@ fn build_anime_command_definition() -> CreateCommand<'static> {
     let season_option = CreateCommandOption::new(
         CommandOptionType::String,
         "sezon",
-        "Sezon anime (domyslnie aktualny)",
+        "Wybierz sezon anime (domyślnie bieżący)",
     )
     .add_string_choice("Zima", "WINTER")
     .add_string_choice("Wiosna", "SPRING")
     .add_string_choice("Lato", "SUMMER")
     .add_string_choice("Jesień", "FALL");
-    let season_group_option = CreateCommandOption::new(
+    let year_option = CreateCommandOption::new(
         CommandOptionType::Integer,
         "rok",
-        "Rok sezonu",
+        "Rok sezonu (domyślnie bieżący)",
     );
 
     CreateCommand::new("anime")
-        .description("Daily Anime 2.0 - harmonogram, sezony, trendy i rekomendacje")
+        .description("Centrum anime: harmonogram, wyszukiwanie, popularne serie i quizy")
         .add_option(CreateCommandOption::new(
             CommandOptionType::SubCommand,
-            "dzisiaj",
-            "Premiery anime na dzisiaj",
-        ))
-        .add_option(CreateCommandOption::new(
-            CommandOptionType::SubCommand,
-            "jutro",
-            "Premiery anime na jutro",
-        ))
-        .add_option(CreateCommandOption::new(
-            CommandOptionType::SubCommand,
-            "tydzien",
-            "Harmonogram najbliższych 7 dni",
+            "panel",
+            "Otwórz centrum anime z harmonogramem i popularnymi seriami",
         ))
         .add_option(
             CreateCommandOption::new(
                 CommandOptionType::SubCommand,
-                "sezon",
-                "Przeglądarka sezonu anime",
+                "premiery",
+                "Sprawdź premiery anime na wybrany dzień",
             )
-            .add_sub_option(season_option.clone())
-            .add_sub_option(season_group_option.clone()),
+            .add_sub_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "dzien",
+                    "Wybierz dzień: dzisiaj, jutro, wczoraj lub najbliższe 7 dni",
+                )
+                .add_string_choice("Dzisiaj", "dzisiaj")
+                .add_string_choice("Jutro", "jutro")
+                .add_string_choice("Wczoraj", "wczoraj")
+                .add_string_choice("Najbliższe 7 dni", "tydzien"),
+            ),
         )
-        .add_option(CreateCommandOption::new(
-            CommandOptionType::SubCommand,
-            "trending",
-            "Anime obecnie popularne",
-        ))
         .add_option(
             CreateCommandOption::new(
                 CommandOptionType::SubCommand,
                 "szukaj",
-                "Wyszukaj anime w AniList",
+                "Wyszukaj anime w bazie AniList",
             )
             .add_sub_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     "fraza",
-                    "Tytul anime do wyszukania",
+                    "Tytuł anime do wyszukania",
                 )
                 .required(true)
                 .set_autocomplete(true),
             ),
         )
+        .add_option(
+            CreateCommandOption::new(
+                CommandOptionType::SubCommand,
+                "popularne",
+                "Wyświetl najpopularniejsze lub najwyżej oceniane anime",
+            )
+            .add_sub_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "sortowanie",
+                    "Sposób sortowania wyników",
+                )
+                .add_string_choice("Najpopularniejsze", "najpopularniejsze")
+                .add_string_choice("Obecnie na czasie", "trending")
+                .add_string_choice("Najwyżej oceniane", "oceny"),
+            ),
+        )
+        .add_option(
+            CreateCommandOption::new(
+                CommandOptionType::SubCommand,
+                "sezon",
+                "Pokaż obrazkowy wykres anime wybranego sezonu",
+            )
+            .add_sub_option(season_option)
+            .add_sub_option(year_option),
+        )
+        .add_option(
+            CreateCommandOption::new(
+                CommandOptionType::SubCommand,
+                "obserwowane",
+                "Zarządzaj prywatną listą obserwowanych anime",
+            )
+            .add_sub_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "akcja",
+                    "Wybierz operację na liście obserwowanych",
+                )
+                .add_string_choice("Pokaż listę", "lista")
+                .add_string_choice("Dodaj anime", "dodaj")
+                .add_string_choice("Usuń anime", "usun")
+                .add_string_choice("Zmień status", "status")
+                .add_string_choice("Ustaw odcinek", "postep"),
+            )
+            .add_sub_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "tytul",
+                    "Tytuł anime (wybierz z podpowiedzi)",
+                )
+                .set_autocomplete(true),
+            )
+            .add_sub_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "status",
+                    "Status oglądania anime",
+                )
+                .add_string_choice("Planuję obejrzeć", "PLANNING")
+                .add_string_choice("Oglądam", "WATCHING")
+                .add_string_choice("Ukończone", "COMPLETED")
+                .add_string_choice("Wstrzymane", "PAUSED")
+                .add_string_choice("Porzucone", "DROPPED"),
+            )
+            .add_sub_option(CreateCommandOption::new(
+                CommandOptionType::Integer,
+                "odcinek",
+                "Aktualny odcinek anime",
+            )),
+        )
+        .add_option(
+            CreateCommandOption::new(
+                CommandOptionType::SubCommand,
+                "polec",
+                "Otrzymaj losową propozycję anime",
+            )
+            .add_sub_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "gatunek",
+                    "Opcjonalny gatunek anime",
+                )
+                .add_string_choice("Akcja", "Action")
+                .add_string_choice("Przygoda", "Adventure")
+                .add_string_choice("Komedia", "Comedy")
+                .add_string_choice("Dramat", "Drama")
+                .add_string_choice("Fantasy", "Fantasy")
+                .add_string_choice("Horror", "Horror")
+                .add_string_choice("Mecha", "Mecha")
+                .add_string_choice("Tajemnica", "Mystery")
+                .add_string_choice("Romans", "Romance")
+                .add_string_choice("Sci-Fi", "Sci-Fi")
+                .add_string_choice("Slice of Life", "Slice of Life")
+                .add_string_choice("Sport", "Sports")
+                .add_string_choice("Nadprzyrodzone", "Supernatural")
+                .add_string_choice("Thriller", "Thriller"),
+            ),
+        )
+        .add_option(
+            CreateCommandOption::new(
+                CommandOptionType::SubCommand,
+                "quiz",
+                "Rozpocznij quiz anime: odgadnij tytuł po emoji lub opening",
+            )
+            .add_sub_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "tryb",
+                    "Wybierz tryb quizu",
+                )
+                .add_string_choice("Zgadywanie po emoji", "emoji")
+                .add_string_choice("Zgadywanie po openingu", "opening"),
+            ),
+        )
         .add_option(CreateCommandOption::new(
             CommandOptionType::SubCommand,
-            "rekomendacja",
-            "Rekomendacja dnia",
+            "quiztop",
+            "Pokaż ranking uczestników quizów anime",
         ))
         .add_option(CreateCommandOption::new(
             CommandOptionType::SubCommand,
             "subskrypcje",
-            "Twoje subskrypcje odcinkow",
+            "Pokaż swoje subskrypcje odcinków anime",
         ))
-        .add_option(
-            CreateCommandOption::new(
-                CommandOptionType::SubCommandGroup,
-                "admin",
-                "Operacje administracyjne Daily Anime",
-            )
-            .add_sub_option(CreateCommandOption::new(
-                CommandOptionType::SubCommand,
-                "publikuj",
-                "Opublikuj harmonogram na kanale (Admin)",
-            ))
-            .add_sub_option(CreateCommandOption::new(
-                CommandOptionType::SubCommand,
-                "odswiez",
-                "Odswiez istniejacy panel bez nowej wiadomosci (Admin)",
-            ))
-            .add_sub_option(CreateCommandOption::new(
-                CommandOptionType::SubCommand,
-                "status",
-                "Status modulu i cache (Admin)",
-            ))
-            .add_sub_option(CreateCommandOption::new(
-                CommandOptionType::SubCommand,
-                "podglad",
-                "Podglad panelu bez publikacji (Admin)",
-            ))
-            .add_sub_option(CreateCommandOption::new(
-                CommandOptionType::SubCommand,
-                "test",
-                "Wyslij test powiadomienia DM (Admin)",
-            )),
-        )
 }
 
+#[allow(dead_code)]
 fn build_watchlist_definition() -> CreateCommand<'static> {
     CreateCommand::new("watchlist")
         .description("Prywatna watchlista anime")
@@ -5602,6 +5926,7 @@ fn build_watchlist_definition() -> CreateCommand<'static> {
         ))
 }
 
+#[allow(dead_code)]
 fn build_topanime_definition() -> CreateCommand<'static> {
     CreateCommand::new("topanime")
         .description("Top 50 najpopularniejszych anime (AniList)")
@@ -5617,6 +5942,7 @@ fn build_topanime_definition() -> CreateCommand<'static> {
         )
 }
 
+#[allow(dead_code)]
 fn build_polec_definition() -> CreateCommand<'static> {
     CreateCommand::new("polec")
         .description("Losowa propozycja anime")
@@ -5643,6 +5969,7 @@ fn build_polec_definition() -> CreateCommand<'static> {
         )
 }
 
+#[allow(dead_code)]
 fn build_sezon_definition() -> CreateCommand<'static> {
     CreateCommand::new("sezon")
         .description("Obrazkowy czart anime wybranego sezonu")
@@ -5680,53 +6007,12 @@ impl SlashCommand for AnimeCommand {
     }
 }
 
+#[allow(dead_code)]
 struct WatchlistCommand;
-
-impl SlashCommand for WatchlistCommand {
-    fn build(&self) -> CreateCommand<'static> {
-        build_watchlist_definition()
-    }
-
-    fn run<'a>(
-        &'a self,
-        ctx: &'a serenity::all::Context,
-        command: &'a CommandInteraction,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { handle_watchlist(ctx, command).await })
-    }
-}
-
+#[allow(dead_code)]
 struct TopAnimeCommand;
-
-impl SlashCommand for TopAnimeCommand {
-    fn build(&self) -> CreateCommand<'static> {
-        build_topanime_definition()
-    }
-
-    fn run<'a>(
-        &'a self,
-        ctx: &'a serenity::all::Context,
-        command: &'a CommandInteraction,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { handle_topanime(ctx, command).await })
-    }
-}
-
+#[allow(dead_code)]
 struct PolecCommand;
-
-impl SlashCommand for PolecCommand {
-    fn build(&self) -> CreateCommand<'static> {
-        build_polec_definition()
-    }
-
-    fn run<'a>(
-        &'a self,
-        ctx: &'a serenity::all::Context,
-        command: &'a CommandInteraction,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { handle_polec(ctx, command).await })
-    }
-}
 
 #[derive(Clone, Debug)]
 struct SeasonChartItem {
@@ -5893,91 +6179,21 @@ async fn handle_sezon(ctx: &serenity::all::Context, command: &CommandInteraction
     }
 }
 
+#[allow(dead_code)]
 struct SezonCommand;
-
-impl SlashCommand for SezonCommand {
-    fn build(&self) -> CreateCommand<'static> {
-        build_sezon_definition()
-    }
-
-    fn run<'a>(
-        &'a self,
-        ctx: &'a serenity::all::Context,
-        command: &'a CommandInteraction,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { handle_sezon(ctx, command).await })
-    }
-}
-
+#[allow(dead_code)]
 struct EmojiCommand;
-
-impl SlashCommand for EmojiCommand {
-    fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("emoji").description("Zgadnij anime po emoji")
-    }
-
-    fn run<'a>(
-        &'a self,
-        ctx: &'a serenity::all::Context,
-        command: &'a CommandInteraction,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { start_quiz_round(ctx, command, "emoji").await })
-    }
-}
-
+#[allow(dead_code)]
 struct OpeningCommand;
-
-impl SlashCommand for OpeningCommand {
-    fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("opening").description("Zgadnij anime po tytule openingu")
-    }
-
-    fn run<'a>(
-        &'a self,
-        ctx: &'a serenity::all::Context,
-        command: &'a CommandInteraction,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { start_quiz_round(ctx, command, "opening").await })
-    }
-}
-
+#[allow(dead_code)]
 struct QuizTopCommand;
-
-impl SlashCommand for QuizTopCommand {
-    fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("quiztop").description("Ranking zgadywanek anime")
-    }
-
-    fn run<'a>(
-        &'a self,
-        ctx: &'a serenity::all::Context,
-        command: &'a CommandInteraction,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { handle_quiztop(ctx, command).await })
-    }
-}
 
 inventory::submit! {
     CommandRegistration { create: || Box::new(AnimeCommand) }
 }
 inventory::submit! {
-    CommandRegistration { create: || Box::new(WatchlistCommand) }
+    CommandRegistration { create: || Box::new(AnimeAdminCommand) }
 }
 inventory::submit! {
-    CommandRegistration { create: || Box::new(TopAnimeCommand) }
-}
-inventory::submit! {
-    CommandRegistration { create: || Box::new(PolecCommand) }
-}
-inventory::submit! {
-    CommandRegistration { create: || Box::new(SezonCommand) }
-}
-inventory::submit! {
-    CommandRegistration { create: || Box::new(EmojiCommand) }
-}
-inventory::submit! {
-    CommandRegistration { create: || Box::new(OpeningCommand) }
-}
-inventory::submit! {
-    CommandRegistration { create: || Box::new(QuizTopCommand) }
+    ButtonRegistration { key: ANIME_ADMIN_PREFIX, create: || Box::new(AnimeAdminButton) }
 }

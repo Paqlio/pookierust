@@ -59,7 +59,7 @@ struct AdminPanelCommand;
 impl SlashCommand for AdminPanelCommand {
     fn build(&self) -> CreateCommand<'static> {
         CreateCommand::new("panel")
-            .description("Panel administracyjny z przyciskami publikacji (Admin)")
+            .description("Otwórz panel publikacji i zarządzania serwerem")
     }
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
@@ -122,7 +122,7 @@ impl SlashCommand for AdminPanelCommand {
                 ]))
                 .footer()
                 .add_file_bytes("icon.png", Assets::icon());
-            reply_panel(ctx, command, panel, false).await;
+            reply_panel(ctx, command, panel, true).await;
         })
     }
 }

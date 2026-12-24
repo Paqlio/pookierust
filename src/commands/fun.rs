@@ -104,7 +104,7 @@ impl SlashCommand for KomplementCommand {
 
 impl SlashCommand for KissCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("kiss")
+        CreateCommand::new("buziak")
             .description("Wyślij buziaka wybranej osobie")
             .add_option(CreateCommandOption::new(CommandOptionType::User, "osoba", "Kogo całujesz?").required(true))
     }
@@ -148,8 +148,8 @@ impl SlashCommand for KissCommand {
 
 impl SlashCommand for ShipCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("ship")
-            .description("Sprawdź, jak bardzo pasujecie do siebie")
+        CreateCommand::new("dopasowanie")
+            .description("Sprawdź, jak bardzo dwie osoby do siebie pasują")
             .add_option(CreateCommandOption::new(CommandOptionType::User, "osoba1", "Pierwsza osoba (puste = Ty, a druga będzie losowa)").required(false))
             .add_option(CreateCommandOption::new(CommandOptionType::User, "osoba2", "Druga osoba (puste = Ty)").required(false))
     }

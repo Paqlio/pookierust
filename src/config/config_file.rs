@@ -527,7 +527,7 @@ fn render_config(root: &Value) -> String {
         &[
             (
                 "ticket",
-                "Kanał, na którym publikowany jest panel centrum pomocy (/ticket).",
+                "Kanał, na którym publikowany jest panel centrum pomocy (/panel).",
             ),
             ("ban", "Kanał logów banów (opcjonalny)."),
             ("report", "Kanał raportów (opcjonalny)."),

@@ -24,20 +24,20 @@ impl SlashCommand for LevelAdminCommand {
     fn build(&self) -> CreateCommand<'static> {
         match self.name {
             "ustawpoziom" => CreateCommand::new("ustawpoziom")
-                .description("Ustaw poziom użytkownika (Admin)")
+                .description("Ustaw poziom wybranego użytkownika")
                 .add_option(CreateCommandOption::new(CommandOptionType::User, "osoba", "Użytkownik").required(true))
                 .add_option(CreateCommandOption::new(CommandOptionType::Integer, "poziom", "Nowy poziom (1-500)").required(true))
                 .add_option(tryb_option()),
             "dodajxp" => CreateCommand::new("dodajxp")
-                .description("Dodaj lub odejmij XP użytkownikowi (Admin)")
+                .description("Dodaj lub odejmij XP użytkownikowi")
                 .add_option(CreateCommandOption::new(CommandOptionType::User, "osoba", "Użytkownik").required(true))
-                .add_option(CreateCommandOption::new(CommandOptionType::Integer, "ilosc", "Ilość XP (ujemna = odejmij)").required(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::Integer, "ilosc", "Ilość XP (wartość ujemna odejmuje)").required(true))
                 .add_option(tryb_option()),
             "resetpoziomy" => CreateCommand::new("resetpoziomy")
-                .description("Zeruj poziomy użytkownika (Admin)")
+                .description("Wyzeruj poziomy wybranego użytkownika")
                 .add_option(CreateCommandOption::new(CommandOptionType::User, "osoba", "Użytkownik").required(true)),
-            "resettydzien" => CreateCommand::new("resettydzien").description("Zeruj tygodniowy ranking XP (Admin)"),
-            _ => CreateCommand::new("eksportpoziomy").description("Eksportuj poziomy do levels-export.json (Admin)"),
+            "resettydzien" => CreateCommand::new("resettydzien").description("Wyzeruj tygodniowy ranking doświadczenia XP"),
+            _ => CreateCommand::new("eksportpoziomy").description("Eksportuj poziomy użytkowników do pliku JSON"),
         }
     }
 

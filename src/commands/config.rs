@@ -1,8 +1,12 @@
 use serenity::all::{CommandInteraction, CommandOptionType, Context, CreateCommand, CreateCommandOption};
 
-use crate::core::{BoxFuture, CommandRegistration, SlashCommand};
+use crate::core::{
+    AutocompleteHandler, AutocompleteRegistration, BoxFuture, CommandRegistration, SlashCommand,
+};
 use crate::ui;
-use crate::utils::interaction::{is_admin, reply_panel, string_option};
+use crate::utils::interaction::{
+    autocomplete_query, is_admin, reply_panel, respond_autocomplete, string_option,
+};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -62,8 +66,15 @@ struct ConfigCommand;
 impl SlashCommand for ConfigCommand {
     fn build(&self) -> CreateCommand<'static> {
         CreateCommand::new("ustaw")
-            .description("Zmień ustawienie bota bez edycji config.toml (Admin)")
-            .add_option(CreateCommandOption::new(CommandOptionType::String, "klucz", "Nazwa ustawienia (puste = lista)"))
+            .description("Zmień ustawienie bota bez edycji pliku konfiguracyjnego")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "klucz",
+                    "Nazwa ustawienia (puste = lista)",
+                )
+                .set_autocomplete(true),
+            )
             .add_option(CreateCommandOption::new(CommandOptionType::String, "wartosc", "Nowa wartość: ID, liczba lub HH:MM (puste = wyczyść ID)"))
     }
 
@@ -136,6 +147,50 @@ impl SlashCommand for ConfigCommand {
 
 inventory::submit! {
     CommandRegistration { create: || Box::new(ConfigCommand) }
+}
+
+struct ConfigAutocomplete;
+
+impl AutocompleteHandler for ConfigAutocomplete {
+    fn handle<'a>(
+        &'a self,
+        ctx: &'a Context,
+        command: &'a CommandInteraction,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(focused) = command.data.autocomplete() else {
+                return;
+            };
+            if focused.name != "klucz" {
+                respond_autocomplete(ctx, command, Vec::new()).await;
+                return;
+            }
+            let term = autocomplete_query(command).to_lowercase();
+            let choices = SETTINGS
+                .iter()
+                .filter(|setting| {
+                    term.is_empty()
+                        || setting.key.contains(&term)
+                        || setting.description.to_lowercase().contains(&term)
+                })
+                .take(25)
+                .map(|setting| {
+                    (
+                        format!("{} — {}", setting.key, setting.description),
+                        setting.key.to_string(),
+                    )
+                })
+                .collect();
+            respond_autocomplete(ctx, command, choices).await;
+        })
+    }
+}
+
+inventory::submit! {
+    AutocompleteRegistration {
+        name: "ustaw",
+        create: || Box::new(ConfigAutocomplete) as Box<dyn AutocompleteHandler>,
+    }
 }
 
 fn normalize(key: &str) -> String {

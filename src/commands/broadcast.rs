@@ -23,8 +23,8 @@ struct BroadcastCommand;
 
 impl SlashCommand for BroadcastCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("broadcast")
-            .description("Wyślij ogłoszenie administracji na Discordzie (Admin)")
+        CreateCommand::new("ogloszenie")
+            .description("Wyślij ogłoszenie administracji na serwerze")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "wiadomosc", "Treść ogłoszenia")
                     .required(true),
@@ -125,7 +125,7 @@ impl ButtonHandler for BroadcastEditButton {
                 .read(|map| map.get(&channel_key).cloned());
             let Some(announcement) = announcement else {
                 let panel = ui::error("Brak ogłoszenia do edycji")
-                    .text("Najpierw wyślij ogłoszenie komendą `/broadcast`.")
+                    .text("Najpierw wyślij ogłoszenie komendą `/ogloszenie`.")
                     .footer();
                 component_reply_panel(ctx, interaction, panel, true).await;
                 return;

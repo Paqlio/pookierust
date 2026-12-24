@@ -3,9 +3,7 @@ use serenity::all::{
     GenericChannelId, GuildId, RoleId,
 };
 
-use crate::core::{
-    BoxFuture, ButtonHandler, ButtonRegistration, CommandRegistration, SlashCommand,
-};
+use crate::core::{BoxFuture, ButtonHandler, ButtonRegistration, SlashCommand};
 use crate::state::state;
 use crate::ui::{self, Assets, button};
 use crate::utils::interaction::{
@@ -186,6 +184,7 @@ pub async fn publish(
     Ok(())
 }
 
+#[allow(dead_code)]
 struct RegulaminCommand;
 
 impl SlashCommand for RegulaminCommand {
@@ -320,11 +319,6 @@ impl ButtonHandler for AcceptRulesButton {
     }
 }
 
-inventory::submit! {
-    CommandRegistration {
-        create: || Box::new(RegulaminCommand),
-    }
-}
 
 inventory::submit! {
     ButtonRegistration {

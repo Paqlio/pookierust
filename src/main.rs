@@ -236,7 +236,7 @@ fn command_sync_state() -> &'static tokio::sync::Mutex<CommandSyncState> {
     })
 }
 
-pub async fn ensure_commands_registered(ctx: &Context) {
+pub async fn ensure_commands_registered(ctx: &Context, guild_ids: &[serenity::all::GuildId]) {
     {
         let mut state = command_sync_state().lock().await;
         if state.verified || state.running {
@@ -247,7 +247,7 @@ pub async fn ensure_commands_registered(ctx: &Context) {
     let mut attempt = 0u32;
     loop {
         attempt = attempt.saturating_add(1);
-        match register_commands_once(ctx).await {
+        match register_commands_once(ctx, guild_ids).await {
             Ok(()) => {
                 let mut state = command_sync_state().lock().await;
                 state.verified = true;
@@ -289,22 +289,74 @@ pub(crate) fn definitions_hash(definitions: &[serenity::all::CreateCommand<'stat
     hex::encode(hasher.finalize())
 }
 
-async fn register_commands_once(ctx: &Context) -> Result<(), String> {
+fn command_definition_name(definition: &serenity::all::CreateCommand<'static>) -> Option<String> {
+    serde_json::to_value(definition).ok().and_then(|value| {
+        value
+            .get("name")
+            .and_then(|name| name.as_str())
+            .map(str::to_string)
+    })
+}
+
+fn expected_guild_command_names(
+    guild_key: &str,
+    builtins: &[serenity::all::CreateCommand<'static>],
+) -> Vec<String> {
+    let mut names: Vec<String> = builtins
+        .iter()
+        .filter_map(command_definition_name)
+        .collect();
+    let custom = crate::events::custom_commands::build_guild_commands(guild_key)
+        .iter()
+        .filter_map(command_definition_name)
+        .collect::<Vec<_>>();
+    names.extend(custom);
+    names.sort();
+    names.dedup();
+    names.truncate(100);
+    names
+}
+
+async fn register_commands_once(
+    ctx: &Context,
+    guild_ids: &[serenity::all::GuildId],
+) -> Result<(), String> {
     let commands = command_manager();
     let definitions = commands.definitions();
-    let mut names: Vec<String> = definitions
-        .iter()
-        .filter_map(|command| {
-            serde_json::to_value(command).ok().and_then(|value| {
-                value
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .map(str::to_string)
-            })
-        })
-        .collect();
-    names.sort();
     let hash = definitions_hash(&definitions);
+    let mut targets = if guild_ids.is_empty() {
+        ctx.cache.guilds().to_vec()
+    } else {
+        guild_ids.to_vec()
+    };
+    targets.sort_by_key(|guild_id| guild_id.get());
+    targets.dedup();
+    if targets.is_empty() {
+        return Err("Brak serwerow do rejestracji komend serwerowych.".to_string());
+    }
+
+    // Globalne komendy naleza wylacznie do tej aplikacji - czyscimy je, aby nie bylo duplikatow.
+    match serenity::all::Command::get_global_commands(&ctx.http).await {
+        Ok(globals) => {
+            if !globals.is_empty() {
+                serenity::all::Command::set_global_commands(&ctx.http, &[])
+                    .await
+                    .map_err(|err| format!("set_global_commands([]): {err}"))?;
+                tracing::info!(
+                    "[Commands] Usunieto {} globalnych komend (przechodzimy na komendy serwerowe).",
+                    globals.len()
+                );
+            }
+        }
+        Err(err) => return Err(format!("get_global_commands: {err}")),
+    }
+
+    let guild_key = targets
+        .iter()
+        .map(|guild_id| guild_id.get().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let full_hash = format!("guilds:{guild_key}:{hash}");
     let hash_file = data_dir().join("commands.hash");
     let stored = match tokio::fs::read_to_string(&hash_file).await {
         Ok(text) => text.trim().to_string(),
@@ -314,30 +366,55 @@ async fn register_commands_once(ctx: &Context) -> Result<(), String> {
             String::new()
         }
     };
-    let existing = serenity::all::Command::get_global_commands(&ctx.http)
-        .await
-        .map_err(|err| format!("get_global_commands: {err}"))?;
-    let mut existing_names: Vec<String> = existing
-        .into_iter()
-        .map(|command| command.name.to_string())
-        .collect();
-    existing_names.sort();
-    if hash == stored && existing_names == names {
+    let mut unchanged = stored == full_hash;
+    if unchanged {
+        for guild_id in &targets {
+            let expected = expected_guild_command_names(&guild_id.get().to_string(), &definitions);
+            let existing = guild_id
+                .get_commands(&ctx.http)
+                .await
+                .map_err(|err| format!("get_guild_commands({}): {err}", guild_id.get()))?;
+            let mut names: Vec<String> = existing
+                .into_iter()
+                .map(|command| command.name.to_string())
+                .collect();
+            names.sort();
+            names.dedup();
+            if names != expected {
+                unchanged = false;
+                break;
+            }
+        }
+    }
+    if unchanged {
         tracing::info!(
-            "[Commands] Komendy bez zmian - pomijam ponowna rejestracje ({}).",
-            definitions.len()
+            "[Commands] Komendy bez zmian - pomijam rejestracje ({} na {} serwerach).",
+            definitions.len(),
+            targets.len()
         );
         return Ok(());
     }
-    let registered = serenity::all::Command::set_global_commands(&ctx.http, &definitions)
-        .await
-        .map_err(|err| format!("set_global_commands: {err}"))?;
-    tracing::info!(
-        "[Commands] Zarejestrowano {} komend slash.",
-        registered.len()
-    );
+
+    for guild_id in &targets {
+        let guild_key = guild_id.to_string();
+        let mut guild_definitions = definitions.clone();
+        let custom = crate::events::custom_commands::build_guild_commands(&guild_key);
+        let custom_count = custom.len();
+        guild_definitions.extend(custom);
+        guild_definitions.truncate(100);
+        let registered = guild_id
+            .set_commands(&ctx.http, &guild_definitions)
+            .await
+            .map_err(|err| format!("set_guild_commands({}): {err}", guild_id.get()))?;
+        tracing::info!(
+            "[Commands] Zarejestrowano {} komend na serwerze {} (w tym {} custom).",
+            registered.len(),
+            guild_id.get(),
+            custom_count
+        );
+    }
     let hash_path = hash_file.clone();
-    let hash_value = hash.clone();
+    let hash_value = full_hash.clone();
     let write_result = tokio::task::spawn_blocking(move || {
         crate::storage::json::atomic_write(&hash_path, hash_value.as_bytes())
     })
@@ -347,36 +424,7 @@ async fn register_commands_once(ctx: &Context) -> Result<(), String> {
     if let Err(err) = write_result {
         tracing::warn!("[Commands] Nie udalo sie zapisac commands.hash: {err}");
     }
-    clear_guild_commands(ctx).await;
     Ok(())
-}
-
-async fn clear_guild_commands(ctx: &Context) {
-    for guild_id in ctx.cache.guilds() {
-        let existing = match guild_id.get_commands(&ctx.http).await {
-            Ok(list) => list,
-            Err(err) => {
-                tracing::error!("[Commands] Nie udalo sie pobrac komend serwerowych: {err}");
-                continue;
-            }
-        };
-        if !existing.is_empty() {
-            match guild_id.set_commands(&ctx.http, &[]).await {
-                Ok(_) => tracing::info!("[Commands] Wyczyszczono komendy serwerowe."),
-                Err(err) => {
-                    tracing::error!("[Commands] Blad czyszczenia komend serwerowych: {err}")
-                }
-            }
-        }
-        sync_custom_commands(ctx, guild_id).await;
-    }
-}
-
-async fn sync_custom_commands(ctx: &Context, guild_id: serenity::all::GuildId) {
-    let count = crate::events::custom_commands::sync_guild_commands(ctx, guild_id).await;
-    if count > 0 {
-        tracing::info!("[Commands] Zsynchronizowano {count} komend custom na serwerze.");
-    }
 }
 
 fn parse_data_dir() -> PathBuf {

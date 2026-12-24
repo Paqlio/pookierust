@@ -15,9 +15,9 @@ struct BasicCommand {
 
 fn build_command(name: &'static str) -> CreateCommand<'static> {
     match name {
-        "ping" => CreateCommand::new("ping").description("Opóźnienie bota"),
-        "stats" => CreateCommand::new("stats").description("Statystyki serwera"),
-        "zapisz" => CreateCommand::new("zapisz").description("Wymuś zapis danych (Admin)"),
+        "ping" => CreateCommand::new("ping").description("Sprawdź opóźnienie bota i API Discorda"),
+        "statystyki" => CreateCommand::new("statystyki").description("Pokaż statystyki serwera i bota"),
+        "zapisz" => CreateCommand::new("zapisz").description("Zapisz wszystkie dane bota na dysk"),
         _ => CreateCommand::new(name).description(""),
     }
 }
@@ -31,7 +31,7 @@ impl SlashCommand for BasicCommand {
         Box::pin(async move {
             match self.name {
                 "ping" => handle_ping(ctx, command).await,
-                "stats" => handle_stats(ctx, command).await,
+                "statystyki" => handle_stats(ctx, command).await,
                 "zapisz" => handle_save(ctx, command).await,
                 _ => {}
             }
@@ -43,7 +43,7 @@ inventory::submit! {
     CommandRegistration { create: || Box::new(BasicCommand { name: "ping" }) }
 }
 inventory::submit! {
-    CommandRegistration { create: || Box::new(BasicCommand { name: "stats" }) }
+    CommandRegistration { create: || Box::new(BasicCommand { name: "statystyki" }) }
 }
 inventory::submit! {
     CommandRegistration { create: || Box::new(BasicCommand { name: "zapisz" }) }

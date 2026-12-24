@@ -23,8 +23,8 @@ struct GiveawayCommand;
 
 impl SlashCommand for GiveawayCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("giveaway")
-            .description("Rozpocznij losowanie nagrody (Admin)")
+        CreateCommand::new("losowanie")
+            .description("Rozpocznij losowanie nagrody na serwerze")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "czas", "Czas trwania, np. 30m, 2h, 1d")
                     .required(true),

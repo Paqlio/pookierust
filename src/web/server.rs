@@ -1014,6 +1014,7 @@ async fn dispatch(
         let rest = &parts[2..];
         let response = match resource {
             "dashboard" => dashboard(&ctx),
+            "commands" => commands_resource(&ctx, &method, &query),
             "analytics" => analytics(&ctx, &query),
             "member-events" => {
                 if rest.first() == Some(&"export") {
@@ -1772,6 +1773,91 @@ fn dashboard(ctx: &GuildContext) -> Response {
         "openTickets": open_tickets,
         "activeGiveaways": active_giveaways,
         "modules": modules,
+    }))
+}
+
+fn commands_resource(
+    ctx: &GuildContext,
+    method: &Method,
+    query: &HashMap<String, String>,
+) -> Response {
+    if *method != Method::GET {
+        return method_not_allowed(Some("GET"));
+    }
+    if !ctx.has(security::COMMANDS_MANAGE) && !ctx.has(security::SYSTEM_VIEW) {
+        return forbidden();
+    }
+    let catalog = crate::commands::registry::help_catalog(&crate::command_manager().definitions());
+    let stats = crate::commands::registry::stats_snapshot();
+    let search = q(query, "q", "").trim().to_lowercase();
+    let category = q(query, "category", "").trim().to_lowercase();
+    let module_filter = q(query, "module", "").trim().to_lowercase();
+    let items: Vec<Value> = catalog
+        .into_iter()
+        .filter(|entry| {
+            if !category.is_empty() && entry.category.id() != category {
+                return false;
+            }
+            if !module_filter.is_empty() && entry.module.to_lowercase() != module_filter {
+                return false;
+            }
+            if !search.is_empty() {
+                let haystack = format!(
+                    "{} {} {} {}",
+                    entry.name,
+                    entry.description,
+                    entry.category.label(),
+                    entry.module
+                )
+                .to_lowercase();
+                if !haystack.contains(&search) {
+                    return false;
+                }
+            }
+            true
+        })
+        .map(|entry| {
+            let stat = stats.get(&entry.name).cloned().unwrap_or_default();
+            let average_ms = if stat.uses > 0 {
+                ((stat.total_ms as f64 / stat.uses as f64) * 10.0).round() / 10.0
+            } else {
+                0.0
+            };
+            json!({
+                "name": entry.name,
+                "description": entry.description,
+                "category": entry.category.id(),
+                "categoryLabel": entry.category.label(),
+                "module": entry.module,
+                "permissions": entry.permissions,
+                "admin": entry.admin,
+                "example": entry.example,
+                "usages": entry.usages,
+                "usageCount": stat.uses,
+                "lastUsed": if stat.last_used > 0 { Value::from(stat.last_used) } else { Value::Null },
+                "averageMs": average_ms,
+                "errorCount": stat.errors,
+                "enabled": true,
+            })
+        })
+        .collect();
+    let categories: Vec<Value> = crate::commands::registry::Category::ALL
+        .iter()
+        .map(|category| {
+            json!({
+                "id": category.id(),
+                "label": category.label(),
+                "description": category.description(),
+            })
+        })
+        .collect();
+    let total = items.len();
+    ok(json!({
+        "items": items,
+        "total": total,
+        "categories": categories,
+        "configuredGuildId": ctx.guild_id(),
+        "registrationScope": "guild",
     }))
 }
 

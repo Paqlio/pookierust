@@ -1,11 +1,14 @@
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::time::{Duration, Instant};
 
+use futures::FutureExt;
 use serenity::all::{
     CommandInteraction, ComponentInteraction, ComponentInteractionDataKind, Context, CreateCommand,
     Interaction, ModalInteraction,
 };
 
+use crate::commands::registry;
 use crate::core::{
     AutocompleteHandler, AutocompleteRegistration, BoxFuture, ButtonRegistration,
     CommandRegistration, ModalRegistration, SelectRegistration, SlashCommand,
@@ -132,8 +135,11 @@ impl CommandManager {
     pub fn definitions(&self) -> Vec<CreateCommand<'static>> {
         self.command_order
             .iter()
-            .filter_map(|name| self.commands.get(name))
-            .map(|command| command.build())
+            .filter_map(|name| {
+                self.commands
+                    .get(name)
+                    .map(|command| registry::decorate(command.build(), name))
+            })
             .collect()
     }
 
@@ -176,8 +182,15 @@ impl CommandManager {
             return;
         };
         let start = Instant::now();
-        handler.run(ctx, command).await;
+        let result = AssertUnwindSafe(handler.run(ctx, command))
+            .catch_unwind()
+            .await;
         let elapsed = start.elapsed();
+        let failed = result.is_err();
+        registry::record_command(name, elapsed, failed);
+        if failed {
+            tracing::error!("[Router] Komenda /{name} zakonczona paniką.");
+        }
         if elapsed > Duration::from_millis(1500) {
             tracing::error!("[Router] Wolna obsluga /{name}: {} ms", elapsed.as_millis());
         }

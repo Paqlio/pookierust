@@ -214,66 +214,221 @@ fn command_registry_matches_catalog() {
     let manager = crate::managers::commands::CommandManager::new();
     let names = manager.names();
     let mut expected = vec![
-        "adduser",
+        "Historia edycji",
+        "Historia moderacji",
+        "Profil użytkownika",
+        "Szczegóły wiadomości",
+        "Wyświetl ranking",
         "anime",
+        "anime-admin",
+        "ankieta",
         "ban",
-        "broadcast",
-        "clear",
-        "coinflip",
-        "dashboard",
+        "buziak",
+        "dodaj-do-zgloszenia",
         "dodajxp",
         "dodajzaproszenia",
+        "dopasowanie",
         "eksportpoziomy",
-        "emoji",
-        "giveaway",
-        "help",
         "importlevelsy",
-        "invites",
-        "invitetop",
-        "kick",
-        "kiss",
         "komplement",
-        "moneta",
+        "losowanie",
         "moja-postac",
-        "opening",
+        "moneta",
+        "ogloszenie",
+        "ostrzez",
         "ostrzezenia",
         "panel",
+        "panel-www",
         "ping",
-        "polec",
+        "pomoc",
         "postac",
-        "poll",
-        "pytanie",
-        "quiztop",
-        "rank",
-        "regulamin",
+        "profil",
+        "propozycja",
+        "ranking",
         "resetpoziomy",
         "resettydzien",
         "rozwod",
-        "roles",
-        "serverstats",
-        "sezon",
-        "ship",
-        "stats",
+        "rzut",
+        "statystyki",
+        "statystyki-aktywnosci",
         "stopka",
-        "suggestion",
-        "ticket",
-        "timeout",
-        "top",
-        "topanime",
-        "tydzien",
-        "user",
+        "top-zaproszen",
         "ustaw",
         "ustawpoziom",
-        "warn",
-        "watchlist",
         "wrapped",
+        "wrapped-admin",
+        "wycisz",
+        "wyczysc",
         "wymiana",
-        "wrappedadmin",
+        "wyrzuc",
         "zapisz",
+        "zaproszenia",
     ];
     expected.sort_unstable();
     assert_eq!(names, expected);
     assert_eq!(manager.definitions().len(), expected.len());
+}
+
+#[test]
+fn command_registry_has_metadata_for_every_command() {
+    use crate::commands::registry;
+    let manager = crate::managers::commands::CommandManager::new();
+    let definitions = manager.definitions();
+    let catalog = registry::help_catalog(&definitions);
+    for name in manager.names() {
+        assert!(
+            registry::meta(&name).is_some(),
+            "brak metadanych w rejestrze dla /{name}"
+        );
+    }
+    for entry in &catalog {
+        assert!(
+            !entry.description.trim().is_empty(),
+            "brak opisu: {}",
+            entry.name
+        );
+        assert!(
+            !entry.description.contains("(Admin)"),
+            "opis nie powinien zawierać dopisku (Admin): {}",
+            entry.name
+        );
+        assert!(
+            entry
+                .description
+                .chars()
+                .any(|ch| "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ".contains(ch)),
+            "opis powinien mieć poprawną polszczyznę: {} -> {}",
+            entry.name,
+            entry.description
+        );
+    }
+    let admin = definitions
+        .iter()
+        .filter_map(|definition| serde_json::to_value(definition).ok())
+        .find(|value| value.get("name").and_then(|name| name.as_str()) == Some("anime-admin"))
+        .expect("anime-admin definition");
+    assert!(
+        admin
+            .get("default_member_permissions")
+            .and_then(|value| value.as_str())
+            .is_some_and(|value| !value.is_empty()),
+        "anime-admin musi mieć domyślne uprawnienia Discord"
+    );
+    assert_eq!(
+        definitions
+            .iter()
+            .filter_map(|definition| serde_json::to_value(definition).ok())
+            .filter(|value| {
+                value
+                    .get("type")
+                    .and_then(|kind| kind.as_u64())
+                    .is_some_and(|kind| kind == 2 || kind == 3)
+            })
+            .count(),
+        5,
+        "oczekiwano 5 komend kontekstowych"
+    );
+}
+
+#[test]
+fn command_permissions_anime_structure_and_help_categories() {
+    let manager = crate::managers::commands::CommandManager::new();
+    let definitions = manager.definitions();
+    let values: Vec<serde_json::Value> = definitions
+        .iter()
+        .filter_map(|definition| serde_json::to_value(definition).ok())
+        .collect();
+    let admin_commands = [
+        "anime-admin",
+        "wrapped-admin",
+        "panel",
+        "ustaw",
+        "zapisz",
+        "ustawpoziom",
+        "dodajxp",
+        "resetpoziomy",
+        "resettydzien",
+        "eksportpoziomy",
+        "importlevelsy",
+        "ogloszenie",
+        "losowanie",
+        "dodajzaproszenia",
+        "dodaj-do-zgloszenia",
+    ];
+    for name in admin_commands {
+        let value = values
+            .iter()
+            .find(|value| value.get("name").and_then(|n| n.as_str()) == Some(name))
+            .unwrap_or_else(|| panic!("brak komendy {name}"));
+        assert!(
+            value
+                .get("default_member_permissions")
+                .and_then(|p| p.as_str())
+                .is_some(),
+            "komenda administracyjna /{name} musi mieć default_member_permissions"
+        );
+    }
+    let anime = values
+        .iter()
+        .find(|value| value.get("name").and_then(|n| n.as_str()) == Some("anime"))
+        .expect("anime");
+    let options = anime
+        .get("options")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let names: Vec<String> = options
+        .iter()
+        .filter_map(|option| {
+            option
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(str::to_string)
+        })
+        .collect();
+    for expected in [
+        "panel",
+        "premiery",
+        "szukaj",
+        "popularne",
+        "obserwowane",
+        "polec",
+    ] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "brak /anime {expected}"
+        );
+    }
+    assert!(
+        !names.iter().any(|name| name == "admin"),
+        "/anime nie może zawierać grupy admin"
+    );
+    fn check_descriptions(value: &serde_json::Value) {
+        if let Some(description) = value.get("description").and_then(|v| v.as_str()) {
+            assert!(
+                !description.contains("(Admin)"),
+                "opis z dopiskiem (Admin): {description}"
+            );
+        }
+        if let Some(options) = value.get("options").and_then(|v| v.as_array()) {
+            for option in options {
+                check_descriptions(option);
+            }
+        }
+    }
+    for value in &values {
+        check_descriptions(value);
+    }
+    let catalog = crate::commands::registry::help_catalog(&definitions);
+    let categories: std::collections::HashSet<_> =
+        catalog.iter().map(|entry| entry.category).collect();
+    for category in crate::commands::registry::Category::ALL {
+        assert!(
+            categories.contains(&category),
+            "kategoria pomocy bez komend: {}",
+            category.label()
+        );
+    }
 }
 
 #[test]

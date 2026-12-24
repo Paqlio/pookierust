@@ -102,6 +102,7 @@ async fn has_open_ticket(
     }))
 }
 
+#[allow(dead_code)]
 async fn pick_destination(
     ctx: &Context,
     configured: &str,
@@ -145,6 +146,7 @@ pub async fn publish_panel(ctx: &Context, destination: GenericChannelId) -> Resu
 
 // ---------------------------------------------------------------- /ticket
 
+#[allow(dead_code)]
 struct TicketCommand;
 
 impl SlashCommand for TicketCommand {
@@ -194,8 +196,8 @@ struct AddUserCommand;
 
 impl SlashCommand for AddUserCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("adduser")
-            .description("Dodaj użytkownika do aktywnego zgłoszenia (Admin)")
+        CreateCommand::new("dodaj-do-zgloszenia")
+            .description("Dodaj użytkownika do aktywnego zgłoszenia")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::User,
@@ -1224,12 +1226,6 @@ impl ButtonHandler for CloseButton {
 }
 
 // ---------------------------------------------------------------- rejestracje
-
-inventory::submit! {
-    CommandRegistration {
-        create: || Box::new(TicketCommand),
-    }
-}
 
 inventory::submit! {
     CommandRegistration {

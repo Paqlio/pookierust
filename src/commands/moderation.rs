@@ -246,8 +246,8 @@ pub struct WarnCommand;
 
 impl SlashCommand for WarnCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("warn")
-            .description("Ostrzega użytkownika")
+        CreateCommand::new("ostrzez")
+            .description("Dodaj ostrzeżenie użytkownikowi")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::User, "osoba", "Użytkownik do ostrzeżenia")
                     .required(true),
@@ -261,7 +261,7 @@ impl SlashCommand for WarnCommand {
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if !require(ctx, command, Permissions::MODERATE_MEMBERS, "Moderate Members").await {
+            if !require(ctx, command, Permissions::MODERATE_MEMBERS, "Moderowanie członków").await {
                 return;
             }
             let Some((guild_id, target)) = resolve_target(ctx, command, false).await else {
@@ -316,19 +316,19 @@ impl SlashCommand for WarnCommand {
             } else {
                 reason.clone()
             };
-            let log_panel = ui::warn("Ostrzezenie")
+            let log_panel = ui::warn("Ostrzeżenie")
                 .field(
-                    "`??`?Uzytkownik",
+                    "`👤`〡Użytkownik",
                     format!("<@{target_id}> (`{target_id}`)"),
                 )
-                .field("`???`?Moderator", format!("<@{moderator_id}>"))
-                .field("`??`?Powód", &reason_text)
-                .field("`??`?Ostrzezenia", format!("**{count}** / {limit}"))
+                .field("`🛡️`〡Moderator", format!("<@{moderator_id}>"))
+                .field("`📝`〡Powód", &reason_text)
+                .field("`⚠️`〡Ostrzeżenia", format!("**{count}** / {limit}"))
                 .footer();
-            let panel = ui::success("Dodano ostrzezenie")
-                .field("`??`?Uzytkownik", format!("<@{target_id}>"))
-                .field("`??`?Powód", &reason_text)
-                .field("`??`?Lacznie", format!("**{count}** / {limit}"))
+            let panel = ui::success("Dodano ostrzeżenie")
+                .field("`👤`〡Użytkownik", format!("<@{target_id}>"))
+                .field("`📝`〡Powód", &reason_text)
+                .field("`⚠️`〡Łącznie", format!("**{count}** / {limit}"))
                 .text(if auto {
                     "-# Limit osiągnięty — użytkownik został automatycznie wyciszony na 10 minut."
                 } else if auto_failed {
@@ -352,7 +352,7 @@ pub struct WarningsCommand;
 impl SlashCommand for WarningsCommand {
     fn build(&self) -> CreateCommand<'static> {
         CreateCommand::new("ostrzezenia")
-            .description("Pokazuje historię ostrzeżeń użytkownika")
+            .description("Pokaż historię ostrzeżeń użytkownika")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::User, "osoba", "Użytkownik")
                     .required(true),
@@ -361,7 +361,7 @@ impl SlashCommand for WarningsCommand {
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if !require(ctx, command, Permissions::MODERATE_MEMBERS, "Moderate Members").await {
+            if !require(ctx, command, Permissions::MODERATE_MEMBERS, "Moderowanie członków").await {
                 return;
             }
             let Some(guild_id) = command.guild_id else {
@@ -422,8 +422,8 @@ pub struct TimeoutCommand;
 
 impl SlashCommand for TimeoutCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("timeout")
-            .description("Wycisza użytkownika na określony czas")
+        CreateCommand::new("wycisz")
+            .description("Wycisz użytkownika na określony czas")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::User, "osoba", "Użytkownik")
                     .required(true),
@@ -445,7 +445,7 @@ impl SlashCommand for TimeoutCommand {
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if !require(ctx, command, Permissions::MODERATE_MEMBERS, "Moderate Members").await {
+            if !require(ctx, command, Permissions::MODERATE_MEMBERS, "Moderowanie członków").await {
                 return;
             }
             let Some((guild_id, target)) = resolve_target(ctx, command, false).await else {
@@ -524,8 +524,8 @@ pub struct KickCommand;
 
 impl SlashCommand for KickCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("kick")
-            .description("Wyrzuca użytkownika z serwera")
+        CreateCommand::new("wyrzuc")
+            .description("Wyrzuć użytkownika z serwera")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::User, "osoba", "Użytkownik")
                     .required(true),
@@ -539,7 +539,7 @@ impl SlashCommand for KickCommand {
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if !require(ctx, command, Permissions::KICK_MEMBERS, "Kick Members").await {
+            if !require(ctx, command, Permissions::KICK_MEMBERS, "Wyrzucanie członków").await {
                 return;
             }
             let Some((guild_id, target)) = resolve_target(ctx, command, true).await else {
@@ -593,7 +593,7 @@ pub struct BanCommand;
 impl SlashCommand for BanCommand {
     fn build(&self) -> CreateCommand<'static> {
         CreateCommand::new("ban")
-            .description("Banuje użytkownika na serwerze")
+            .description("Zablokuj użytkownika na serwerze")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::User, "osoba", "Użytkownik")
                     .required(true),
@@ -616,7 +616,7 @@ impl SlashCommand for BanCommand {
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if !require(ctx, command, Permissions::BAN_MEMBERS, "Ban Members").await {
+            if !require(ctx, command, Permissions::BAN_MEMBERS, "Blokowanie członków").await {
                 return;
             }
             let Some((guild_id, target)) = resolve_target(ctx, command, true).await else {

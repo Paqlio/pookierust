@@ -429,17 +429,17 @@ struct WrappedCommand;
 impl SlashCommand for WrappedCommand {
     fn build(&self) -> CreateCommand<'static> {
         CreateCommand::new("wrapped")
-            .description("Silly Wrapped - podsumowanie aktywnosci")
+            .description("Silly Wrapped — podsumowanie aktywności użytkownika")
             .add_option(CreateCommandOption::new(
                 CommandOptionType::User,
                 "uzytkownik",
-                "Kogo podsumowac (domyslnie Ty)",
+                "Kogo podsumować (domyślnie Ty)",
             ))
             .add_option(period_option())
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Integer,
                 "miesiac",
-                "Wybrany miesiac (1-12)",
+                "Wybrany miesiąc (1-12)",
             ))
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Integer,
@@ -581,13 +581,13 @@ struct ServerStatsCommand;
 
 impl SlashCommand for ServerStatsCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("serverstats")
-            .description("Statystyki aktywnosci calego serwera")
+        CreateCommand::new("statystyki-aktywnosci")
+            .description("Pokaż statystyki aktywności całego serwera")
             .add_option(period_option())
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Integer,
                 "miesiac",
-                "Wybrany miesiac (1-12)",
+                "Wybrany miesiąc (1-12)",
             ))
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Integer,
@@ -776,7 +776,7 @@ impl ButtonHandler for ServerStatsButtons {
             let session = store_get(server_store(), interaction.message.id.get());
             if session.is_none() || expires < now_secs() {
                 let panel = crate::ui::warn("Sesja statystyk wygasła")
-                    .text("Uruchom `/serverstats` ponownie.");
+                    .text("Uruchom `/statystyki-aktywnosci` ponownie.");
                 component_reply_panel(ctx, interaction, panel, true).await;
                 return;
             }
@@ -833,10 +833,10 @@ fn on_off(value: bool) -> &'static str {
 
 impl SlashCommand for WrappedAdminCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("wrappedadmin")
-            .description("Zarzadzanie systemem Silly Wrapped (Admin)")
+        CreateCommand::new("wrapped-admin")
+            .description("Panel zarządzania systemem Silly Wrapped")
             .add_option(
-                CreateCommandOption::new(CommandOptionType::String, "akcja", "Akcja administracyjna")
+                CreateCommandOption::new(CommandOptionType::String, "akcja", "Wybierz akcję administracyjną")
                     .required(true)
                     .add_string_choice("Status", "status")
                     .add_string_choice("Podgląd", "preview")
@@ -850,7 +850,7 @@ impl SlashCommand for WrappedAdminCommand {
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Integer,
                 "miesiac",
-                "Wybrany miesiac (1-12)",
+                "Wybrany miesiąc (1-12)",
             ))
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Integer,
@@ -860,12 +860,12 @@ impl SlashCommand for WrappedAdminCommand {
             .add_option(CreateCommandOption::new(
                 CommandOptionType::User,
                 "uzytkownik",
-                "Uzytkownik do usuniecia danych",
+                "Użytkownik do usunięcia danych",
             ))
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Boolean,
                 "potwierdz",
-                "Potwierdz ponowna publikacje",
+                "Potwierdź ponowną publikację",
             ))
     }
 

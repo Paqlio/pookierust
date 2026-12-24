@@ -5,9 +5,7 @@ use serenity::all::{
     EditInteractionResponse, GenericChannelId, GuildId, MessageFlags, ReactionType, Role, RoleId,
 };
 
-use crate::core::{
-    BoxFuture, CommandRegistration, SelectHandler, SelectRegistration, SlashCommand,
-};
+use crate::core::{BoxFuture, SelectHandler, SelectRegistration, SlashCommand};
 use crate::ui::{self, Assets, Panel};
 use crate::utils::interaction::{defer, edit_panel, is_admin, reply_panel, send_panel_to_channel};
 
@@ -286,6 +284,7 @@ pub async fn publish(
         })
 }
 
+#[allow(dead_code)]
 struct RolesCommand;
 
 impl SlashCommand for RolesCommand {
@@ -527,11 +526,6 @@ impl SelectHandler for RolesSelect {
     }
 }
 
-inventory::submit! {
-    CommandRegistration {
-        create: || Box::new(RolesCommand),
-    }
-}
 
 inventory::submit! {
     SelectRegistration {

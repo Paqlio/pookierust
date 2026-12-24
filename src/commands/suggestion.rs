@@ -23,13 +23,13 @@ struct SuggestionCommand {
 impl SlashCommand for SuggestionCommand {
     fn build(&self) -> CreateCommand<'static> {
         match self.name {
-            "suggestion" => CreateCommand::new("suggestion")
+            "suggestion" => CreateCommand::new("propozycja")
                 .description("Zgłoś propozycję ulepszenia serwera")
                 .add_option(
                     CreateCommandOption::new(CommandOptionType::String, "tresc", "Treść propozycji")
                         .required(true),
                 ),
-            _ => CreateCommand::new("stopka").description("Pięć najwyżej ocenionych propozycji"),
+            _ => CreateCommand::new("stopka").description("Pokaż pięć najwyżej ocenionych propozycji"),
         }
     }
 

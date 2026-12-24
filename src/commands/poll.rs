@@ -22,7 +22,7 @@ struct PollCommand;
 
 impl SlashCommand for PollCommand {
     fn build(&self) -> CreateCommand<'static> {
-        CreateCommand::new("poll")
+        CreateCommand::new("ankieta")
             .description("Utwórz ankietę dla społeczności")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "pytanie", "Treść pytania")
@@ -115,14 +115,14 @@ fn build_panel(poll_id: &str, poll: &PollStored) -> Panel {
 async fn handle_poll(ctx: &Context, command: &CommandInteraction) {
     let Some(question) = string_option(command, "pytanie") else {
         let panel = ui::error("Brak wymaganych danych")
-            .text("Użycie: `/poll <pytanie> <opcje oddzielone przecinkiem>`")
+            .text("Użycie: `/ankieta pytanie:... opcje:...`")
             .footer();
         reply_panel(ctx, command, panel, true).await;
         return;
     };
     let Some(options_raw) = string_option(command, "opcje") else {
         let panel = ui::error("Brak wymaganych danych")
-            .text("Użycie: `/poll <pytanie> <opcje oddzielone przecinkiem>`")
+            .text("Użycie: `/ankieta pytanie:... opcje:...`")
             .footer();
         reply_panel(ctx, command, panel, true).await;
         return;

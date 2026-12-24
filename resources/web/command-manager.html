@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101119" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Pookie-chan — Menedżer komend</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/assets/index-B3sCAsVz.css" />
+    <style>
+      body { margin: 0; font-family: "Plus Jakarta Sans", sans-serif; background: var(--base-100, #101119); color: var(--base-content, #f2f3f5); }
+      .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
+      .top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+      .filters { display: grid; gap: 10px; grid-template-columns: 1fr 190px 190px; margin-bottom: 18px; }
+      @media (max-width: 760px) { .filters { grid-template-columns: 1fr; } }
+      .filters input, .filters select { background: var(--base-200, #1b1d24); color: inherit; border: 1px solid var(--line, #343741); border-radius: 10px; padding: 10px 12px; }
+      .grid { display: grid; gap: 12px; }
+      .card { background: var(--base-200, #1b1d24); border: 1px solid var(--line, #343741); border-radius: 14px; padding: 16px 18px; }
+      .card h3 { margin: 0 0 6px; font-size: 15px; }
+      .muted { color: var(--muted, #949ba4); font-size: 12px; }
+      .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 12px; }
+      .pill { background: var(--base-300, #262934); border-radius: 999px; padding: 3px 9px; color: var(--muted, #c4c8cf); }
+      .pill.admin { background: rgba(238, 38, 111, .16); color: #ff8ab4; }
+      code { font-size: 11px; color: var(--muted, #c4c8cf); }
+      .stats { margin-top: 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; font-size: 11px; color: var(--muted, #949ba4); }
+      .btn { color: var(--primary-content, #fff); background: var(--primary, #ee266f); border: 0; border-radius: 10px; padding: 9px 14px; text-decoration: none; font-weight: 600; font-size: 13px; }
+      #status { margin-bottom: 12px; font-size: 13px; color: var(--muted, #949ba4); }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="top">
+        <div>
+          <div class="muted">Panel administracyjny</div>
+          <h1 style="margin: 4px 0 0; font-size: 26px;">Menedżer komend</h1>
+        </div>
+        <a class="btn" href="/">← Wróć do dashboardu</a>
+      </div>
+      <div class="filters">
+        <input id="search" placeholder="Szukaj komendy, opisu lub modułu…" />
+        <select id="category"><option value="">Wszystkie kategorie</option></select>
+        <select id="module"><option value="">Wszystkie moduły</option></select>
+      </div>
+      <div id="status">Ładowanie…</div>
+      <div class="grid" id="list"></div>
+    </div>
+    <script>
+      const api = (path) => fetch(path, { credentials: "same-origin" }).then(async (r) => {
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(body?.error?.message || `HTTP ${r.status}`);
+        return body;
+      });
+      let guildId = new URLSearchParams(location.search).get("guild");
+      const status = document.getElementById("status");
+      const list = document.getElementById("list");
+      const search = document.getElementById("search");
+      const category = document.getElementById("category");
+      const moduleSelect = document.getElementById("module");
+      let modulesLoaded = false;
+      async function load() {
+        try {
+          if (!guildId) {
+            const guilds = await api("/api/v1/guilds");
+            if (!guilds.length) throw new Error("Brak dostępnych serwerów.");
+            guildId = guilds[0].id;
+          }
+          const params = new URLSearchParams();
+          if (search.value.trim()) params.set("q", search.value.trim());
+          if (category.value) params.set("category", category.value);
+          if (moduleSelect.value) params.set("module", moduleSelect.value);
+          const data = await api(`/api/v1/guilds/${guildId}/commands?${params.toString()}`);
+          if (!modulesLoaded) {
+            category.innerHTML = '<option value="">Wszystkie kategorie</option>' + (data.categories || []).map((c) => `<option value="${c.id}">${c.label}</option>`).join("");
+            const modules = [...new Set((data.items || []).map((item) => item.module))].sort();
+            moduleSelect.innerHTML = '<option value="">Wszystkie moduły</option>' + modules.map((m) => `<option value="${m}">${m}</option>`).join("");
+            modulesLoaded = true;
+          }
+          status.textContent = `Znaleziono ${data.total} komend (rejestracja: ${data.registrationScope === "guild" ? "serwerowa" : "globalna"}).`;
+          list.innerHTML = (data.items || []).map((item) => `
+            <div class="card">
+              <h3>/${item.name}</h3>
+              <div class="muted">${item.description}</div>
+              <div class="row">
+                <span class="pill">${item.categoryLabel}</span>
+                <span class="pill">moduł: ${item.module}</span>
+                <span class="pill ${item.admin ? "admin" : ""}">${item.admin ? "Administracja" : "Publiczna"}</span>
+                <span class="pill">${item.permissions}</span>
+              </div>
+              <div style="margin-top: 10px"><code>${(item.usages || []).slice(0, 6).join(" · ")}</code></div>
+              <div class="muted" style="margin-top: 6px">Przykład: <code>${item.example}</code></div>
+              <div class="stats">
+                <span>Użycia: <strong>${item.usageCount ?? 0}</strong></span>
+                <span>Średni czas: <strong>${item.averageMs ?? 0} ms</strong></span>
+                <span>Błędy: <strong>${item.errorCount ?? 0}</strong></span>
+              </div>
+              <div class="muted" style="margin-top: 6px">Ostatnie użycie: ${item.lastUsed ? new Date(item.lastUsed * 1000).toLocaleString("pl-PL") : "brak danych"}</div>
+            </div>
+          `).join("") || '<div class="card muted">Brak komend spełniających filtry.</div>';
+        } catch (error) {
+          status.textContent = `Błąd: ${error.message}`;
+          list.innerHTML = "";
+        }
+      }
+      let timer;
+      search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 200); });
+      category.addEventListener("change", load);
+      moduleSelect.addEventListener("change", load);
+      load();
+    </script>
+  </body>
+</html>

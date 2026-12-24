@@ -21,41 +21,68 @@ const TOP_BUTTON_PREFIX: &str = "lvl_top:";
 const TOP_PAGE_SIZE: usize = 7;
 const TOP_LIMIT: usize = 50;
 
-struct LevelingCommand {
-    name: &'static str,
-}
+struct LevelingCommand;
 
 impl SlashCommand for LevelingCommand {
     fn build(&self) -> CreateCommand<'static> {
-        match self.name {
-            "rank" => CreateCommand::new("rank")
-                .description("Karta poziomu i ranking użytkownika")
-                .add_option(CreateCommandOption::new(CommandOptionType::User, "uzytkownik", "Użytkownik do sprawdzenia")),
-            "top" => CreateCommand::new("top").description("Top 10 ranking poziomów serwera"),
-            _ => CreateCommand::new("importlevelsy").description("Zaimportuj poziomy z import-levels.dat lub JSON (Admin)"),
-        }
+        CreateCommand::new("importlevelsy")
+            .description("Zaimportuj poziomy z pliku import-levels.json lub .dat")
     }
 
     fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            match self.name {
-                "rank" => handle_rank(ctx, command).await,
+            handle_import(ctx, command).await;
+        })
+    }
+}
+
+struct RankingCommand;
+
+impl SlashCommand for RankingCommand {
+    fn build(&self) -> CreateCommand<'static> {
+        CreateCommand::new("ranking")
+            .description("Karta poziomu, ranking serwera i ranking tygodniowy")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommand,
+                    "karta",
+                    "Pokaż kartę poziomu i pozycję w rankingach",
+                )
+                .add_sub_option(CreateCommandOption::new(
+                    CommandOptionType::User,
+                    "uzytkownik",
+                    "Użytkownik do sprawdzenia (domyślnie Ty)",
+                )),
+            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::SubCommand,
+                "top",
+                "Pokaż ranking poziomów serwera",
+            ))
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::SubCommand,
+                "tydzien",
+                "Pokaż ranking XP z ostatniego tygodnia",
+            ))
+    }
+
+    fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let (sub, _) = crate::utils::interaction::subcommand(command).unwrap_or(("karta", &[]));
+            match sub {
                 "top" => handle_top(ctx, command).await,
-                "importlevelsy" => handle_import(ctx, command).await,
-                _ => {}
+                "tydzien" => crate::commands::weekly::handle_weekly(ctx, command).await,
+                _ => handle_rank(ctx, command).await,
             }
         })
     }
 }
 
 inventory::submit! {
-    CommandRegistration { create: || Box::new(LevelingCommand { name: "rank" }) }
+    CommandRegistration { create: || Box::new(LevelingCommand) }
 }
 inventory::submit! {
-    CommandRegistration { create: || Box::new(LevelingCommand { name: "top" }) }
-}
-inventory::submit! {
-    CommandRegistration { create: || Box::new(LevelingCommand { name: "importlevelsy" }) }
+    CommandRegistration { create: || Box::new(RankingCommand) }
 }
 
 async fn handle_rank(ctx: &Context, command: &CommandInteraction) {

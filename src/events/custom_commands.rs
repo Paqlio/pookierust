@@ -271,15 +271,21 @@ pub fn build_guild_commands(guild_id: &str) -> Vec<CreateCommand<'static>> {
 
 pub async fn sync_guild_commands(ctx: &Context, guild_id: GuildId) -> usize {
     let guild_key = guild_id.to_string();
-    let commands = build_guild_commands(&guild_key);
-    let count = commands.len();
+    let custom = build_guild_commands(&guild_key);
+    let count = custom.len();
+    let mut commands = crate::command_manager().definitions();
+    commands.extend(custom);
+    commands.truncate(100);
     let name = ctx
         .cache
         .guild(guild_id)
         .map(|guild| guild.name.to_string())
         .unwrap_or_else(|| guild_key.clone());
     match guild_id.set_commands(&ctx.http, &commands).await {
-        Ok(_) => tracing::info!("[CustomCommands] Zsynchronizowano {count} komend na {name}"),
+        Ok(_) => tracing::info!(
+            "[CustomCommands] Zsynchronizowano {} komend ({count} custom) na {name}",
+            commands.len()
+        ),
         Err(error) => tracing::error!("[CustomCommands] Synchronizacja: {error}"),
     }
     count
