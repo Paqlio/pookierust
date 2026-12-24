@@ -142,6 +142,9 @@ fn build_state(data_dir: PathBuf) -> AppState {
     if let Err(err) = crate::storage::economy::init() {
         tracing::error!("[Economy] Nie udało się zainicjalizować ekonomii: {err}");
     }
+    if let Err(err) = crate::storage::progression::init() {
+        tracing::error!("[Progression] Nie udało się zainicjalizować progression: {err}");
+    }
     let config = ConfigFile::new(data_dir.join(crate::config::CONFIG_FILE_NAME));
     if !config.path().exists() {
         config.save();

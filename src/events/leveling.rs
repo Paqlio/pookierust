@@ -1,3 +1,4 @@
+#![allow(clippy::type_complexity)]
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -156,23 +157,30 @@ async fn handle_message(ctx: &Context, message: &Message) {
         return;
     }
     let settings = state().settings_shared();
+    let guild_key = guild_id.to_string();
+    let channel_key = message.channel_id.to_string();
     let user_id = message.author.id;
     let user_key = user_id.to_string();
+    let roles: Vec<String> = message.member.as_ref().map(|m| m.roles.iter().map(|r| r.get().to_string()).collect()).unwrap_or_default();
+    let now = crate::storage::economy::now_epoch();
+    let qualified = crate::storage::progression::qualified_message(&message.content);
     let _economy_reward = crate::storage::economy::try_text_reward(
-        &guild_id.to_string(),
-        &message.channel_id.to_string(),
+        &guild_key,
+        &channel_key,
         &user_key,
         &message.content,
-        &[],
-        crate::storage::economy::now_epoch(),
+        &roles,
+        now,
     );
     if !text_cooldown_ok(&user_key, settings.level_cooldown_seconds) {
         return;
     }
     let old_level = state().levels.entry(&user_key).text_level;
+    let xp_mult = crate::storage::progression::xp_multiplier(&guild_key, &user_key);
+    let xp_gain = (((settings.level_text_xp as f64) * xp_mult).round() as i64).max(1);
     let new_level = state()
         .levels
-        .add_xp(&user_key, true, settings.level_text_xp);
+        .add_xp(&user_key, true, xp_gain);
     let level_ups = if new_level > 0 {
         (new_level - old_level).max(0) as i64
     } else {
@@ -185,17 +193,30 @@ async fn handle_message(ctx: &Context, message: &Message) {
         })
         .unwrap_or_else(now_day_hour);
     state().analytics.xp(
-        &guild_id.to_string(),
+        &guild_key,
         &user_key,
-        settings.level_text_xp,
+        xp_gain,
         0,
         level_ups,
         &day,
         hour,
     );
-    state().weekly.add_xp(&user_key, settings.level_text_xp);
+    state().weekly.add_xp(&user_key, xp_gain);
+    if qualified {
+        let msg_id = message.id.get();
+        let mut events: Vec<(&str, f64, String)> = vec![
+            ("MESSAGE_COUNT", 1.0, format!("msg:{guild_key}:{user_key}:{msg_id}")),
+            ("UNIQUE_TEXT_CHANNELS", 1.0, format!("chan:{guild_key}:{user_key}:{day}:{channel_key}")),
+            ("ACTIVE_HOURS", 1.0, format!("hour:{guild_key}:{user_key}:{day}:{hour}")),
+            ("XP_EARNED", xp_gain as f64, format!("xp:{guild_key}:{user_key}:{msg_id}")),
+        ];
+        if level_ups > 0 {
+            events.push(("LEVELS_GAINED", level_ups as f64, format!("lvl:{guild_key}:{user_key}:{msg_id}")));
+        }
+        crate::storage::progression::record_events(&guild_key, &user_key, &events, now);
+    }
     if new_level > 0 {
-        crate::storage::economy::reward_level_up(&guild_id.to_string(), &user_key, old_level, new_level, "text", crate::storage::economy::now_epoch());
+        crate::storage::economy::reward_level_up(&guild_key, &user_key, old_level, new_level, "text", now);
         if let Some(channel_id) = level_up_channel(ctx, guild_id) {
             send_level_up(ctx, guild_id, user_id, channel_id, true, new_level).await;
         }
@@ -206,7 +227,7 @@ async fn voice_tick(ctx: &Context) {
     let settings = state().settings_shared();
     let min_members = settings.voice_min_members.max(1);
     let voice_xp = settings.level_voice_xp;
-    let mut work: Vec<(GuildId, Vec<(UserId, ChannelId)>)> = Vec::new();
+    let mut work: Vec<(GuildId, Vec<(UserId, ChannelId, Vec<String>)>)> = Vec::new();
     for guild_id in ctx.cache.guilds() {
         let Some(guild) = ctx.cache.guild(guild_id) else {
             continue;
@@ -215,7 +236,7 @@ async fn voice_tick(ctx: &Context) {
             .afk_metadata
             .as_ref()
             .map(|metadata| metadata.afk_channel_id);
-        let mut by_channel: HashMap<ChannelId, Vec<(UserId, bool)>> = HashMap::new();
+        let mut by_channel: HashMap<ChannelId, Vec<(UserId, bool, Vec<String>)>> = HashMap::new();
         for state_voice in guild.voice_states.iter() {
             let Some(channel_id) = state_voice.channel_id else {
                 continue;
@@ -235,20 +256,23 @@ async fn voice_tick(ctx: &Context) {
                 || state_voice.self_mute()
                 || state_voice.deaf()
                 || state_voice.self_deaf());
+            let roles = guild
+                .members
+                .get(&state_voice.user_id)
+                .map(|member| member.roles.iter().map(|r| r.get().to_string()).collect())
+                .unwrap_or_default();
             by_channel
                 .entry(channel_id)
                 .or_default()
-                .push((state_voice.user_id, can_earn));
+                .push((state_voice.user_id, can_earn, roles));
         }
         let mut eligible = Vec::new();
         for (channel_id, users) in by_channel {
             if users.len() as i64 >= min_members {
-                let channel_for_users = users.iter().map(|(u, _)| *u).next();
-                let _ = channel_for_users;
                 eligible.extend(
                     users
                         .into_iter()
-                        .filter_map(|(user_id, can_earn)| can_earn.then_some((user_id, channel_id))),
+                        .filter_map(|(user_id, can_earn, roles)| can_earn.then_some((user_id, channel_id, roles))),
                 );
             }
         }
@@ -257,17 +281,22 @@ async fn voice_tick(ctx: &Context) {
         }
     }
     for (guild_id, users) in work {
-        for (user_id, channel_id) in users {
+        let guild_key = guild_id.to_string();
+        for (user_id, channel_id, roles) in users {
             let user_key = user_id.to_string();
+            let channel_key = channel_id.to_string();
+            let now = crate::storage::economy::now_epoch();
             let _ = crate::storage::economy::on_voice_minute(
-                &guild_id.to_string(),
-                &channel_id.to_string(),
+                &guild_key,
+                &channel_key,
                 &user_key,
-                &[],
-                crate::storage::economy::now_epoch(),
+                &roles,
+                now,
             );
             let old_level = state().levels.entry(&user_key).voice_level;
-            let new_level = if voice_xp > 0 { state().levels.add_xp(&user_key, false, voice_xp) } else { 0 };
+            let xp_mult = crate::storage::progression::xp_multiplier(&guild_key, &user_key);
+            let xp_gain = (((voice_xp as f64) * xp_mult).round() as i64).max(0);
+            let new_level = if xp_gain > 0 { state().levels.add_xp(&user_key, false, xp_gain) } else { 0 };
             let level_ups = if new_level > 0 {
                 (new_level - old_level).max(0) as i64
             } else {
@@ -275,19 +304,32 @@ async fn voice_tick(ctx: &Context) {
             };
             let (day, hour) = now_day_hour();
             state().analytics.xp(
-                &guild_id.to_string(),
+                &guild_key,
                 &user_key,
                 0,
-                voice_xp,
+                xp_gain,
                 level_ups,
                 &day,
                 hour,
             );
-            if voice_xp > 0 {
-                state().weekly.add_xp(&user_key, voice_xp);
+            if xp_gain > 0 {
+                state().weekly.add_xp(&user_key, xp_gain);
             }
+            let minute = now / 60;
+            let mut events: Vec<(&str, f64, String)> = vec![
+                ("VOICE_DURATION", 1.0, format!("voice:{guild_key}:{user_key}:{minute}")),
+                ("UNIQUE_VOICE_CHANNELS", 1.0, format!("vchan:{guild_key}:{user_key}:{day}:{channel_key}")),
+                ("ACTIVE_HOURS", 1.0, format!("vhour:{guild_key}:{user_key}:{day}:{hour}")),
+            ];
+            if xp_gain > 0 {
+                events.push(("XP_EARNED", xp_gain as f64, format!("vxp:{guild_key}:{user_key}:{minute}")));
+            }
+            if level_ups > 0 {
+                events.push(("LEVELS_GAINED", level_ups as f64, format!("vlvl:{guild_key}:{user_key}:{minute}")));
+            }
+            crate::storage::progression::record_events(&guild_key, &user_key, &events, now);
             if new_level > 0 {
-                crate::storage::economy::reward_level_up(&guild_id.to_string(), &user_key, old_level, new_level, "voice", crate::storage::economy::now_epoch());
+                crate::storage::economy::reward_level_up(&guild_key, &user_key, old_level, new_level, "voice", now);
                 if let Some(channel_id) = level_up_channel(ctx, guild_id) {
                     send_level_up(ctx, guild_id, user_id, channel_id, false, new_level).await;
                 }

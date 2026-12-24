@@ -222,6 +222,7 @@ fn command_registry_matches_catalog() {
         "anime",
         "anime-admin",
         "ankieta",
+        "aukcje",
         "ban",
         "buziak",
         "dodaj-do-zgloszenia",
@@ -271,6 +272,7 @@ fn command_registry_matches_catalog() {
         "wyczysc",
         "wymiana",
         "wyrzuc",
+        "zadania",
         "zapisz",
         "zaproszenia",
     ];
@@ -1135,4 +1137,861 @@ fn economy_invariants_transfer_daily_idempotency_and_purchase() {
             .unwrap_or(0)
             > 0
     );
+}
+
+#[test]
+fn progression_inventory_auction_quest_integration() {
+    use crate::storage::collection as c;
+    use crate::storage::economy as e;
+    use crate::storage::progression as p;
+    use serde_json::json;
+    let _ = crate::state::init_state(temp_dir("progression_test"));
+    let guild = "888777666555444333";
+    let u1 = "888777666555444334";
+    let u2 = "888777666555444335";
+    let u3 = "888777666555444336";
+    let now = 2_100_000_000i64;
+
+    let eco_settings = e::EconomySettings {
+        starting_balance: 1000,
+        max_balance: 1_000_000_000,
+        ..Default::default()
+    };
+    e::save_settings(guild, &eco_settings).expect("economy settings");
+    let _ = e::get_wallet(guild, u1).expect("wallet u1");
+    let _ = e::get_wallet(guild, u2).expect("wallet u2");
+    p::save_auction_settings(guild, &p::AuctionSettings::default()).expect("auction settings");
+    let qs = p::QuestSettings {
+        easy_count: 1,
+        medium_count: 0,
+        hard_count: 0,
+        mode: "manual".into(),
+        ..Default::default()
+    };
+    p::save_quest_settings(guild, &qs).expect("quest settings");
+    // --- item definitions + validation
+    let mut booster = p::ItemDefinition {
+        id: "test_booster_888".into(),
+        name: "Testowy Booster XP".into(),
+        description: "Test".into(),
+        category: "booster".into(),
+        item_type: "booster".into(),
+        rarity: "uncommon".into(),
+        image: String::new(),
+        emoji: "⚡".into(),
+        max_stack: 10,
+        base_price: 100,
+        sellable: true,
+        tradeable: true,
+        auctionable: true,
+        usable: true,
+        equippable: false,
+        removable: true,
+        expires_seconds: 0,
+        requirements: json!({}),
+        effects: json!([{"type":"GRANT_XP_BOOST","value":0.5,"duration":3600}]),
+        metadata: json!({}),
+        active: true,
+        version: 1,
+    };
+    p::validate_definition(&booster).expect("valid booster");
+    let saved = p::save_definition(guild, &booster, now).expect("save booster");
+    assert_eq!(saved.version, 1);
+    booster.description = "Test v2".into();
+    let saved2 = p::save_definition(guild, &booster, now + 1).expect("save booster v2");
+    assert_eq!(saved2.version, 2);
+    let mut bad = booster.clone();
+    bad.id = "Zły ID!".into();
+    assert!(p::validate_definition(&bad).is_err());
+    let mut bad_effect = booster.clone();
+    bad_effect.id = "bad_effect_888".into();
+    bad_effect.effects = json!([{"type":"EXECUTE_SQL","value":1}]);
+    assert!(p::validate_definition(&bad_effect).is_err());
+
+    let unique = p::ItemDefinition {
+        id: "test_unique_888".into(),
+        name: "Unikalny Test".into(),
+        description: "Unikalny przedmiot".into(),
+        category: "collectible".into(),
+        item_type: "collectible".into(),
+        rarity: "epic".into(),
+        image: String::new(),
+        emoji: "💎".into(),
+        max_stack: 1,
+        base_price: 500,
+        sellable: true,
+        tradeable: true,
+        auctionable: true,
+        usable: false,
+        equippable: false,
+        removable: true,
+        expires_seconds: 0,
+        requirements: json!({}),
+        effects: json!([]),
+        metadata: json!({}),
+        active: true,
+        version: 1,
+    };
+    p::save_definition(guild, &unique, now).expect("save unique");
+
+    let reward_item = p::ItemDefinition {
+        id: "test_reward_item_888".into(),
+        name: "Nagroda Testowa".into(),
+        description: "Stackowalna nagroda".into(),
+        category: "material".into(),
+        item_type: "material".into(),
+        rarity: "rare".into(),
+        image: String::new(),
+        emoji: "🎁".into(),
+        max_stack: 99,
+        base_price: 20,
+        sellable: true,
+        tradeable: true,
+        auctionable: true,
+        usable: false,
+        equippable: false,
+        removable: true,
+        expires_seconds: 0,
+        requirements: json!({}),
+        effects: json!([]),
+        metadata: json!({}),
+        active: true,
+        version: 1,
+    };
+    p::save_definition(guild, &reward_item, now).expect("save reward item");
+    // --- inventory: grant, stack, reserve, release, use, transfer, sell
+    p::admin_grant_item(guild, u1, "test_booster_888", 3, "admin", "Test grant", now)
+        .expect("grant booster");
+    let inv = p::inventory(guild, u1);
+    assert_eq!(
+        inv.iter()
+            .find(|i| i.id == "test_booster_888")
+            .map(|i| i.quantity),
+        Some(3)
+    );
+    let res = p::reserve_items(
+        guild,
+        u1,
+        "test_booster_888",
+        2,
+        "test",
+        "ref-1",
+        now + 3600,
+        now,
+    )
+    .expect("reserve");
+    let item = p::inventory(guild, u1)
+        .into_iter()
+        .find(|i| i.id == "test_booster_888")
+        .unwrap();
+    assert_eq!(item.reserved, 2);
+    assert_eq!(item.available, 1);
+    assert!(
+        p::remove_item(
+            guild,
+            u1,
+            "test_booster_888",
+            2,
+            "test",
+            "za dużo",
+            "x",
+            now
+        )
+        .is_err()
+    );
+    p::release_item_reservation(&res, now).expect("release");
+    assert_eq!(p::available_quantity(guild, u1, "test_booster_888"), 3);
+    p::use_item(guild, u1, "test_booster_888", 1, now).expect("use booster");
+    assert_eq!(p::available_quantity(guild, u1, "test_booster_888"), 2);
+    assert!((p::xp_multiplier(guild, u1) - 1.5).abs() < 0.001);
+    assert!(!p::active_effects(guild, u1).is_empty());
+    p::use_item(guild, u1, "test_booster_888", 1, now + 10).expect("use booster again");
+    let effects = p::active_effects(guild, u1);
+    let boost = effects
+        .iter()
+        .find(|(_, t, _, _, _, _)| t == "GRANT_XP_BOOST")
+        .expect("boost effect");
+    assert!(
+        boost.5 > now + 3600,
+        "przedłużenie czasu działania boostera"
+    );
+    p::transfer_item(guild, u1, u2, "test_booster_888", 1, now + 20).expect("transfer");
+    assert_eq!(p::available_quantity(guild, u1, "test_booster_888"), 0);
+    assert_eq!(p::available_quantity(guild, u2, "test_booster_888"), 1);
+    let cash_before_sell = e::get_wallet(guild, u2).unwrap().cash;
+    let (_, sell_price) =
+        p::sell_item(guild, u2, "test_booster_888", 1, now + 30).expect("sell item");
+    assert_eq!(sell_price, 50);
+    assert_eq!(
+        e::get_wallet(guild, u2).unwrap().cash,
+        cash_before_sell + 50
+    );
+    assert_eq!(p::available_quantity(guild, u2, "test_booster_888"), 0);
+    // --- auction: reserve, bid, anti-sniping, settlement, idempotency
+    p::admin_grant_item(guild, u1, "test_unique_888", 1, "admin", "Test unique", now)
+        .expect("grant unique");
+    let auction = p::create_auction_item(
+        guild,
+        u1,
+        "test_unique_888",
+        1,
+        100,
+        0,
+        300,
+        10080,
+        now + 100,
+    )
+    .expect("create auction");
+    assert_eq!(p::available_quantity(guild, u1, "test_unique_888"), 0);
+    let u2_cash_before = e::get_wallet(guild, u2).unwrap().cash;
+    match p::place_bid(&auction.id, u2, 100, 0, now + 110) {
+        p::BidOutcome::Placed { price, leader, .. } => {
+            assert_eq!(price, 100);
+            assert_eq!(leader, u2);
+        }
+        other => panic!("bid failed: {other:?}"),
+    }
+    let wallet_u2 = e::get_wallet(guild, u2).unwrap();
+    assert_eq!(wallet_u2.cash, u2_cash_before - 100);
+    assert_eq!(wallet_u2.reserved, 100);
+    assert!(
+        matches!(
+            p::place_bid(&auction.id, u1, 120, 0, now + 120),
+            p::BidOutcome::Error(_)
+        ),
+        "nie można licytować własnej aukcji"
+    );
+    // anti-sniping: oferta w ostatnich 60 s przedłuża aukcję
+    let before_ends = p::auction_get(&auction.id).unwrap().ends_at;
+    match p::place_bid(&auction.id, u2, 110, 150, before_ends - 30) {
+        p::BidOutcome::Placed { price, .. } => assert_eq!(price, 110),
+        other => panic!("raise failed: {other:?}"),
+    }
+    let after = p::auction_get(&auction.id).unwrap();
+    assert_eq!(after.ends_at, before_ends + 120);
+    assert_eq!(after.extended_seconds, 120);
+    assert_eq!(after.current_price, 110);
+    let _ = p::settle_due_auctions(after.ends_at + 1);
+    let settled = p::auction_get(&auction.id).unwrap();
+    assert_eq!(settled.status, "SOLD");
+    assert_eq!(
+        c::owner_of(guild, 888_000_001).map(|(u, _, _, _)| u),
+        None,
+        "postać testowa nie istnieje"
+    );
+    let unique_owner = p::inventory(guild, u2)
+        .into_iter()
+        .find(|i| i.id == "test_unique_888");
+    assert_eq!(unique_owner.map(|i| i.quantity), Some(1));
+    assert_eq!(
+        p::inventory(guild, u1)
+            .into_iter()
+            .find(|i| i.id == "test_unique_888")
+            .map(|i| i.quantity)
+            .unwrap_or(0),
+        0
+    );
+    let u2_after = e::get_wallet(guild, u2).unwrap();
+    assert_eq!(u2_after.reserved, 0);
+    assert_eq!(u2_after.cash, u2_cash_before - 110);
+    let seller_gain = e::get_wallet(guild, u1).unwrap().cash;
+    assert!(seller_gain >= 110 - 5);
+    assert_eq!(
+        p::settle_due_auctions(after.ends_at + 2),
+        0,
+        "rozliczenie idempotentne"
+    );
+    let details = p::auction_details(&auction.id);
+    assert_eq!(
+        details
+            .get("settlement")
+            .and_then(|s| s.get("finalPrice"))
+            .and_then(|v| v.as_i64()),
+        Some(110)
+    );
+    // --- buy now: natychmiastowy zakup, prowizja, przekazanie przedmiotu
+    p::admin_grant_item(
+        guild,
+        u1,
+        "test_booster_888",
+        1,
+        "admin",
+        "Test buy now",
+        now,
+    )
+    .expect("grant buy now");
+    let buy_auction = p::create_auction_item(
+        guild,
+        u1,
+        "test_booster_888",
+        1,
+        50,
+        0,
+        100,
+        10080,
+        now + 200,
+    )
+    .expect("create buy now auction");
+    let u2_before_buy = e::get_wallet(guild, u2).unwrap().cash;
+    let u1_before_buy = e::get_wallet(guild, u1).unwrap().cash;
+    let (seller, price, seller_amount) =
+        p::buy_now(&buy_auction.id, u2, now + 210).expect("buy now");
+    assert_eq!(seller, u1);
+    assert_eq!(price, 100);
+    assert_eq!(seller_amount, 95);
+    assert_eq!(e::get_wallet(guild, u2).unwrap().cash, u2_before_buy - 100);
+    assert_eq!(e::get_wallet(guild, u1).unwrap().cash, u1_before_buy + 95);
+    assert_eq!(p::auction_get(&buy_auction.id).unwrap().status, "SOLD");
+    assert_eq!(p::available_quantity(guild, u2, "test_booster_888"), 1);
+    assert!(
+        p::buy_now(&buy_auction.id, u1, now + 211).is_err(),
+        "nie można kupić rozliczonej aukcji ponownie"
+    );
+    // --- cancellation before bids releases reservation
+    let cancel_auction =
+        p::create_auction_item(guild, u2, "test_booster_888", 1, 40, 0, 0, 10080, now + 300)
+            .expect("create cancel auction");
+    assert_eq!(p::available_quantity(guild, u2, "test_booster_888"), 0);
+    p::cancel_auction(&cancel_auction.id, u2, false, "Test anulowania", now + 310).expect("cancel");
+    assert_eq!(
+        p::auction_get(&cancel_auction.id).unwrap().status,
+        "CANCELLED"
+    );
+    assert_eq!(p::available_quantity(guild, u2, "test_booster_888"), 1);
+    // --- quest: definition/versioning, manual schedule, progress dedupe, claim, bonus, streak
+    let quest_def = json!({
+        "id": "test_q_888", "name": "Testowe zadanie", "description": "Wyślij 2 wiadomości", "icon": "🧪",
+        "category": "test", "difficulty": "easy", "periodType": "DAILY", "logic": "ALL",
+        "objectives": [{"type":"MESSAGE_COUNT","target":2}],
+        "rewards": [{"type":"coins","amount":100},{"type":"item","item":"test_reward_item_888","quantity":1}],
+        "weight": 1, "active": true, "optional": false
+    });
+    p::save_quest_definition(guild, &quest_def, now).expect("save quest");
+    let period = p::quest_period_key(&qs, now);
+    p::save_quest_schedule(guild, &period, "manual", &["test_q_888".to_string()])
+        .expect("schedule");
+    let assignments = p::assign_daily_quests(guild, u3, now).expect("assign");
+    assert_eq!(assignments.len(), 1);
+    let assignment_id = assignments[0]
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        p::assign_daily_quests(guild, u3, now + 1).expect("assign again")[0]
+            .get("id")
+            .and_then(|v| v.as_str()),
+        Some(assignment_id.as_str()),
+        "przypisanie trwałe"
+    );
+    // zmiana definicji tworzy nową wersję, ale instancja zachowuje snapshot
+    let mut changed = quest_def.clone();
+    changed["name"] = json!("Testowe zadanie v2");
+    changed["objectives"] = json!([{"type":"MESSAGE_COUNT","target":5}]);
+    p::save_quest_definition(guild, &changed, now + 2).expect("update quest");
+    let panel = p::quest_panel_data(guild, u3, now);
+    let stored = panel
+        .get("assignments")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.first())
+        .unwrap();
+    assert_eq!(
+        stored.get("name").and_then(|v| v.as_str()),
+        Some("Testowe zadanie")
+    );
+    assert_eq!(
+        stored
+            .get("objectives")
+            .and_then(|o| o.get(0))
+            .and_then(|o| o.get("target"))
+            .and_then(|v| v.as_f64()),
+        Some(2.0)
+    );
+    // postęp + deduplikacja
+    assert_eq!(
+        p::record_event(guild, u3, "MESSAGE_COUNT", 1.0, "q888-msg-1", now + 10),
+        0
+    );
+    assert_eq!(
+        p::record_event(guild, u3, "MESSAGE_COUNT", 1.0, "q888-msg-1", now + 11),
+        0,
+        "ten sam event nie nalicza ponownie"
+    );
+    let panel2 = p::quest_panel_data(guild, u3, now + 12);
+    let prog = panel2["assignments"][0]["progress"].clone();
+    assert_eq!(
+        prog.get("0:MESSAGE_COUNT").and_then(|v| v.as_f64()),
+        Some(1.0)
+    );
+    let _ = p::record_event(guild, u3, "MESSAGE_COUNT", 1.0, "q888-msg-2", now + 13);
+    let panel3 = p::quest_panel_data(guild, u3, now + 14);
+    assert_eq!(
+        panel3["assignments"][0]["status"].as_str(),
+        Some("completed")
+    );
+    assert_eq!(
+        panel3["assignments"][0]["progress"]["0:MESSAGE_COUNT"].as_f64(),
+        Some(2.0),
+        "postęp nie przekracza celu"
+    );
+    let cash_before_claim = e::get_wallet(guild, u3).unwrap().cash;
+    let claimed = p::claim_quest(guild, u3, &assignment_id, now + 20).expect("claim");
+    assert!(claimed.contains("100"));
+    assert_eq!(
+        e::get_wallet(guild, u3).unwrap().cash,
+        cash_before_claim + 100 + 300,
+        "nagroda zadania + bonus za komplet"
+    );
+    assert_eq!(p::available_quantity(guild, u3, "test_reward_item_888"), 1);
+    assert!(
+        p::claim_quest(guild, u3, &assignment_id, now + 21).is_err(),
+        "podwójny odbiór zabroniony"
+    );
+    let streak = p::quest_panel_data(guild, u3, now + 22);
+    assert_eq!(streak["streak"].as_i64(), Some(1));
+    // --- ALL logic + admin assignment + versioned definitions
+    let all_def = json!({
+        "id": "test_q_all_888", "name": "Test ALL", "description": "Wiadomość i VC", "icon": "🧪",
+        "category": "test", "difficulty": "easy", "periodType": "DAILY", "logic": "ALL",
+        "objectives": [{"type":"MESSAGE_COUNT","target":1},{"type":"VOICE_DURATION","target":10}],
+        "rewards": [{"type":"coins","amount":50}], "weight": 1, "active": true, "optional": true
+    });
+    p::save_quest_definition(guild, &all_def, now).expect("save all quest");
+    let all_id = p::admin_assign_quest(guild, u2, "test_q_all_888", now).expect("admin assign");
+    let _ = p::record_event(guild, u2, "MESSAGE_COUNT", 1.0, "qall-msg-1", now + 30);
+    let check = p::quest_panel_data(guild, u2, now + 30);
+    let a = check["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"].as_str() == Some(all_id.as_str()))
+        .unwrap()
+        .clone();
+    assert_eq!(a["status"].as_str(), Some("active"));
+    let _ = p::record_event(guild, u2, "VOICE_DURATION", 10.0, "qall-voice-1", now + 31);
+    let check2 = p::quest_panel_data(guild, u2, now + 31);
+    let a2 = check2["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"].as_str() == Some(all_id.as_str()))
+        .unwrap()
+        .clone();
+    assert_eq!(a2["status"].as_str(), Some("completed"));
+    assert_eq!(a2["definitionVersion"].as_i64(), Some(1));
+    // --- reroll: nowy okres, darmowa wymiana, brak duplikatów
+    let next_now = now + 86_400;
+    let next_period = p::quest_period_key(&qs, next_now);
+    p::save_quest_schedule(guild, &next_period, "manual", &["test_q_888".to_string()])
+        .expect("schedule next");
+    let next_assign = p::assign_daily_quests(guild, u3, next_now).expect("assign next");
+    let next_id = next_assign[0]["id"].as_str().unwrap().to_string();
+    let rerolled = p::reroll_quest(guild, u3, &next_id, next_now + 5).expect("reroll");
+    assert!(rerolled.to_lowercase().contains("wymieniono"));
+    let after_reroll = p::quest_panel_data(guild, u3, next_now + 6);
+    let replaced = after_reroll["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"].as_str() == Some(next_id.as_str()))
+        .unwrap();
+    assert_ne!(replaced["definitionId"].as_str(), Some("test_q_888"));
+    assert_eq!(replaced["progress"], json!({}));
+    // --- timezone / period calculation + expiry tick
+    let mut tz_settings = qs.clone();
+    tz_settings.timezone = "Europe/Warsaw".into();
+    tz_settings.reset_hour = 4;
+    let before_midnight = chrono::DateTime::parse_from_rfc3339("2026-01-15T22:30:00+01:00")
+        .unwrap()
+        .timestamp();
+    let after_midnight = chrono::DateTime::parse_from_rfc3339("2026-01-16T00:30:00+01:00")
+        .unwrap()
+        .timestamp();
+    let after_reset = chrono::DateTime::parse_from_rfc3339("2026-01-16T04:30:00+01:00")
+        .unwrap()
+        .timestamp();
+    assert_eq!(
+        p::quest_period_key(&tz_settings, before_midnight),
+        "2026-01-15"
+    );
+    assert_eq!(
+        p::quest_period_key(&tz_settings, after_midnight),
+        "2026-01-15"
+    );
+    assert_eq!(p::quest_period_key(&tz_settings, after_reset), "2026-01-16");
+    p::tick(now + 10_000);
+    assert!(
+        p::active_effects(guild, u1).is_empty(),
+        "efekty czasowe wygasają"
+    );
+    // reward bundle CRUD
+    p::save_reward_bundle(guild, "test_bundle_888", "Pakiet testowy", &json!([{"type":"coins","amount":250},{"type":"xp","amount":100},{"type":"item","item":"test_reward_item_888","quantity":1}]), now).expect("bundle");
+    let bundles = p::reward_bundles(guild);
+    assert!(bundles.iter().any(|b| b["id"] == "test_bundle_888"));
+    let dashboard = p::dashboard_data(guild);
+    assert!(
+        dashboard["inventory"]["stats"]["definitions"]
+            .as_i64()
+            .unwrap_or(0)
+            >= 1
+    );
+    assert!(dashboard["auctions"]["analytics"]["turnoverByDay"].is_array());
+    assert!(dashboard["quests"]["analytics"]["byDefinition"].is_array());
+}
+
+#[test]
+fn progression_auto_bid_any_quest_effects_expiry_and_race() {
+    use crate::storage::economy as e;
+    use crate::storage::progression as p;
+    use serde_json::json;
+    let _ = crate::state::init_state(temp_dir("progression_test2"));
+    let guild = "999777666555444333";
+    let seller = "999777666555444334";
+    let bidder1 = "999777666555444335";
+    let bidder2 = "999777666555444336";
+    let watcher = "999777666555444337";
+    let quester = "999777666555444338";
+    let now = 2_100_100_000i64;
+    let eco_settings = e::EconomySettings {
+        starting_balance: 1000,
+        max_balance: 1_000_000_000,
+        ..Default::default()
+    };
+    e::save_settings(guild, &eco_settings).expect("economy settings");
+    for u in [seller, bidder1, bidder2, watcher, quester] {
+        let _ = e::get_wallet(guild, u).expect("wallet");
+    }
+    p::save_auction_settings(guild, &p::AuctionSettings::default()).expect("auction settings");
+    p::save_quest_settings(
+        guild,
+        &p::QuestSettings {
+            easy_count: 0,
+            medium_count: 0,
+            hard_count: 0,
+            mode: "manual".into(),
+            ..Default::default()
+        },
+    )
+    .expect("quest settings");
+
+    let item = p::ItemDefinition {
+        id: "test_auto_item_999".into(),
+        name: "Test Auto".into(),
+        description: "Auto bid test".into(),
+        category: "material".into(),
+        item_type: "material".into(),
+        rarity: "rare".into(),
+        image: String::new(),
+        emoji: "🔨".into(),
+        max_stack: 10,
+        base_price: 100,
+        sellable: true,
+        tradeable: true,
+        auctionable: true,
+        usable: false,
+        equippable: false,
+        removable: true,
+        expires_seconds: 0,
+        requirements: json!({}),
+        effects: json!([]),
+        metadata: json!({}),
+        active: true,
+        version: 1,
+    };
+    p::save_definition(guild, &item, now).expect("item");
+    p::admin_grant_item(
+        guild,
+        seller,
+        "test_auto_item_999",
+        3,
+        "admin",
+        "Test auto bid",
+        now,
+    )
+    .expect("grant");
+
+    let auction = p::create_auction_item(
+        guild,
+        seller,
+        "test_auto_item_999",
+        1,
+        100,
+        0,
+        0,
+        10080,
+        now + 100,
+    )
+    .expect("auction");
+    let _ = p::watch_auction(guild, watcher, &auction.id, now + 101);
+    match p::place_bid(&auction.id, bidder1, 100, 200, now + 110) {
+        p::BidOutcome::Placed { price, leader, .. } => {
+            assert_eq!(price, 100);
+            assert_eq!(leader, bidder1);
+        }
+        other => panic!("bid1: {other:?}"),
+    }
+    match p::place_bid(&auction.id, bidder2, 110, 150, now + 111) {
+        p::BidOutcome::Placed {
+            price,
+            leader,
+            auto_countered,
+        } => {
+            assert_eq!(
+                price, 160,
+                "wojna auto-licytacji do wyczerpania limitu drugiej osoby"
+            );
+            assert_eq!(leader, bidder1);
+            assert!(auto_countered);
+        }
+        other => panic!("bid2: {other:?}"),
+    }
+    let w1 = e::get_wallet(guild, bidder1).unwrap();
+    let w2 = e::get_wallet(guild, bidder2).unwrap();
+    assert_eq!(
+        w1.reserved, 160,
+        "prowadzący ma zarezerwowane dokładnie aktualną cenę"
+    );
+    assert_eq!(
+        w2.reserved, 0,
+        "przebity licytujący ma zwolnioną rezerwację"
+    );
+    let live = p::auction_get(&auction.id).unwrap();
+    assert_eq!(live.current_price, 160);
+    assert_eq!(live.bid_count, 7);
+    // watcher dostaje powiadomienie o zmianie ceny
+    let notes = p::notifications_list(guild, watcher, 20);
+    assert!(
+        notes.iter().any(|n| n["kind"] == "auction_price"),
+        "powiadomienie obserwującego o zmianie ceny"
+    );
+    // rozliczenie
+    let _ = p::settle_due_auctions(live.ends_at + 1);
+    let won = e::get_wallet(guild, bidder1).unwrap();
+    let seller_wallet = e::get_wallet(guild, seller).unwrap();
+    assert_eq!(won.reserved, 0);
+    assert_eq!(won.cash, 1000 - 160);
+    assert_eq!(seller_wallet.cash, 1000 + 160 - 8, "prowizja 5% = 8 monet");
+    assert_eq!(
+        p::available_quantity(guild, bidder1, "test_auto_item_999"),
+        1
+    );
+    assert_eq!(
+        p::available_quantity(guild, seller, "test_auto_item_999"),
+        2
+    );
+    assert!(
+        p::notifications_list(guild, watcher, 20)
+            .iter()
+            .any(|n| n["kind"] == "auction_ended")
+    );
+    // powiadomienia DM tylko raz
+    let pending = p::pending_dm_notifications(100);
+    assert!(!pending.is_empty());
+    if let Some((id, _, _, _, _)) = pending.first() {
+        p::mark_notification_delivered(*id, now + 200);
+    }
+
+    // wyścig Kup teraz: tylko jedna osoba może kupić
+    let race_auction = p::create_auction_item(
+        guild,
+        seller,
+        "test_auto_item_999",
+        1,
+        50,
+        0,
+        100,
+        10080,
+        now + 300,
+    )
+    .expect("race auction");
+    let race_id = race_auction.id.clone();
+    let results = std::thread::scope(|scope| {
+        let g = guild.to_string();
+        let a = race_id.clone();
+        let h1 = scope.spawn(move || p::buy_now(&a, bidder1, now + 310));
+        let g2 = guild.to_string();
+        let a2 = race_id.clone();
+        let h2 = scope.spawn(move || p::buy_now(&a2, bidder2, now + 310));
+        let r1 = h1.join().unwrap();
+        let r2 = h2.join().unwrap();
+        let _ = g;
+        let _ = g2;
+        (r1, r2)
+    });
+    assert!(
+        results.0.is_ok() ^ results.1.is_ok(),
+        "dokładnie jeden zakup Kup teraz może się powieść: {:?} / {:?}",
+        results.0,
+        results.1
+    );
+    assert_eq!(p::auction_get(&race_id).unwrap().status, "SOLD");
+    assert_eq!(
+        p::available_quantity(guild, seller, "test_auto_item_999"),
+        1
+    );
+    let buyer = if results.0.is_ok() { bidder1 } else { bidder2 };
+    let expected_quantity = if buyer == bidder1 { 2 } else { 1 };
+    assert_eq!(
+        p::available_quantity(guild, buyer, "test_auto_item_999"),
+        expected_quantity
+    );
+
+    // zadanie ANY + nagroda + limit postępu
+    let any_def = json!({
+        "id": "test_q_any_999", "name": "Test ANY", "description": "Wiadomości LUB VC", "icon": "🧪",
+        "category": "test", "difficulty": "easy", "periodType": "DAILY", "logic": "ANY",
+        "objectives": [{"type":"MESSAGE_COUNT","target":5},{"type":"VOICE_DURATION","target":30}],
+        "rewards": [{"type":"coins","amount":60}], "weight": 1, "active": true, "optional": true
+    });
+    p::save_quest_definition(guild, &any_def, now).expect("any quest");
+    let assignment =
+        p::admin_assign_quest(guild, quester, "test_q_any_999", now).expect("assign any");
+    let _ = p::record_event(guild, quester, "MESSAGE_COUNT", 100.0, "any-msg-1", now + 1);
+    let panel = p::quest_panel_data(guild, quester, now + 2);
+    let a = panel["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"].as_str() == Some(assignment.as_str()))
+        .unwrap()
+        .clone();
+    assert_eq!(a["status"].as_str(), Some("completed"));
+    assert_eq!(
+        a["progress"]["0:MESSAGE_COUNT"].as_f64(),
+        Some(5.0),
+        "postęp ograniczony do celu"
+    );
+    let before = e::get_wallet(guild, quester).unwrap().cash;
+    let msg = p::claim_quest(guild, quester, &assignment, now + 3).expect("claim any");
+    assert!(!msg.is_empty());
+    assert_eq!(e::get_wallet(guild, quester).unwrap().cash, before + 60);
+
+    // zasady łączenia efektów + wygasanie przedmiotów czasowych
+    p::save_definition(
+        guild,
+        &p::ItemDefinition {
+            id: "test_boost_999".into(),
+            name: "Boost test".into(),
+            description: "Test".into(),
+            category: "booster".into(),
+            item_type: "booster".into(),
+            rarity: "uncommon".into(),
+            image: String::new(),
+            emoji: "⚡".into(),
+            max_stack: 10,
+            base_price: 10,
+            sellable: true,
+            tradeable: true,
+            auctionable: false,
+            usable: true,
+            equippable: false,
+            removable: true,
+            expires_seconds: 0,
+            requirements: json!({}),
+            effects: json!([{"type":"GRANT_MONEY_BOOST","value":0.25,"duration":3600}]),
+            metadata: json!({}),
+            active: true,
+            version: 1,
+        },
+        now,
+    )
+    .expect("boost item");
+    p::save_definition(
+        guild,
+        &p::ItemDefinition {
+            id: "test_temp_999".into(),
+            name: "Czasowy".into(),
+            description: "Wygasa".into(),
+            category: "material".into(),
+            item_type: "material".into(),
+            rarity: "common".into(),
+            image: String::new(),
+            emoji: "⏳".into(),
+            max_stack: 1,
+            base_price: 10,
+            sellable: true,
+            tradeable: true,
+            auctionable: false,
+            usable: false,
+            equippable: false,
+            removable: true,
+            expires_seconds: 60,
+            requirements: json!({}),
+            effects: json!([]),
+            metadata: json!({}),
+            active: true,
+            version: 1,
+        },
+        now,
+    )
+    .expect("temp item");
+    p::admin_grant_item(
+        guild,
+        quester,
+        "test_boost_999",
+        2,
+        "admin",
+        "Test booster",
+        now,
+    )
+    .expect("grant boost");
+    p::save_effect_settings(
+        guild,
+        &p::EffectSettings {
+            merge_mode: "reject".into(),
+            ..Default::default()
+        },
+    )
+    .expect("effect rules");
+    p::use_item(guild, quester, "test_boost_999", 1, now + 10).expect("first boost");
+    let left_before = p::available_quantity(guild, quester, "test_boost_999");
+    assert!(
+        p::use_item(guild, quester, "test_boost_999", 1, now + 11).is_err(),
+        "tryb reject blokuje drugi efekt"
+    );
+    assert_eq!(
+        p::available_quantity(guild, quester, "test_boost_999"),
+        left_before,
+        "nieudane użycie nie zużywa przedmiotu"
+    );
+    p::save_effect_settings(
+        guild,
+        &p::EffectSettings {
+            merge_mode: "max".into(),
+            max_bonus: 2.0,
+            ..Default::default()
+        },
+    )
+    .expect("effect rules max");
+    p::use_item(guild, quester, "test_boost_999", 1, now + 12).expect("boost with max rule");
+    assert!((p::money_multiplier(guild, quester) - 1.25).abs() < 0.001);
+    p::admin_grant_item(
+        guild,
+        quester,
+        "test_temp_999",
+        1,
+        "admin",
+        "Test temp",
+        now,
+    )
+    .expect("grant temp");
+    assert_eq!(p::available_quantity(guild, quester, "test_temp_999"), 1);
+    p::tick(now + 10_000);
+    assert_eq!(
+        p::available_quantity(guild, quester, "test_temp_999"),
+        0,
+        "przedmiot czasowy wygasa automatycznie"
+    );
+    assert!(
+        p::active_effects(guild, quester)
+            .iter()
+            .all(|(_, t, _, _, _, _)| t != "GRANT_MONEY_BOOST"),
+        "efekt boostera wygasł"
+    );
+    // test Components V2: duży panel nie przekracza limitu i nie panikuje
+    let mut big = crate::ui::brand("Limit komponentów");
+    for i in 0..80 {
+        big = big.field(format!("Pole {i}"), "Wartość");
+    }
+    let _ = big.footer().into_container();
 }

@@ -6,6 +6,7 @@ pub mod economy;
 pub mod json;
 pub mod levels;
 pub mod member_events;
+pub mod progression;
 pub mod questions;
 pub mod weekly;
 

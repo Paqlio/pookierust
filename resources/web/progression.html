@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pookie-chan — Economy &amp; Progression</title>
+<script src="/theme-init.js"></script>
+<link rel="stylesheet" href="/assets/index-B3sCAsVz.css">
+<style>
+body{margin:0;font-family:"Plus Jakarta Sans",sans-serif;background:var(--base-100,#101119);color:var(--base-content,#f2f3f5)}
+.wrap{max-width:1500px;margin:0 auto;padding:24px 18px 60px;display:grid;grid-template-columns:220px 1fr;gap:18px}
+@media(max-width:950px){.wrap{grid-template-columns:1fr}}
+.side{background:var(--base-200,#1b1d24);border:1px solid var(--line,#343741);border-radius:14px;padding:10px;height:max-content;position:sticky;top:14px}
+.side button{display:block;width:100%;text-align:left;background:transparent;border:0;color:inherit;padding:9px 10px;border-radius:9px;cursor:pointer;font-size:12px;margin-bottom:2px}
+.side button:hover{background:var(--base-300,#242733)}.side button.active{background:var(--primary,#ee266f);color:#fff;font-weight:600}
+.side .group{font-size:10px;color:var(--muted,#949ba4);text-transform:uppercase;letter-spacing:.08em;padding:10px 10px 4px}
+.top{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.panel{background:var(--base-200,#1b1d24);border:1px solid var(--line,#343741);border-radius:14px;padding:16px;margin-bottom:12px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.grid2{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.stat b{display:block;font-size:22px;margin-top:4px}.muted{color:var(--muted,#949ba4);font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line,#2a2d37);vertical-align:top}th{color:var(--muted,#949ba4)}tr.clickable:hover{background:var(--base-300,#242733);cursor:pointer}
+input,select,textarea{width:100%;box-sizing:border-box;background:var(--base-300,#242733);color:inherit;border:1px solid var(--line,#343741);border-radius:8px;padding:8px 10px;font-size:12px}
+textarea{min-height:70px;font-family:ui-monospace,monospace}.form-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+label{display:block;font-size:11px;color:var(--muted,#949ba4);margin-bottom:4px}
+.btn{border:0;border-radius:10px;padding:9px 13px;font-weight:600;cursor:pointer;background:var(--primary,#ee266f);color:#fff;text-decoration:none;font-size:12px;display:inline-block}
+.btn.sec{background:var(--base-300,#242733);border:1px solid var(--line,#343741)}.btn.danger{background:#a24444}.btn.ok{background:#2f7d57}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.bar{height:8px;border-radius:6px;background:var(--primary,#ee266f)}.track{background:var(--base-300,#242733);border-radius:6px;overflow:hidden}
+.chip{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10px;border:1px solid var(--line,#343741)}
+.builder{display:grid;grid-template-columns:220px 1fr 330px;gap:12px}@media(max-width:1200px){.builder{grid-template-columns:1fr}}
+.obj-item{border:1px solid var(--line,#343741);border-radius:8px;padding:7px 8px;margin-bottom:5px;cursor:pointer;font-size:11px;background:var(--base-300,#242733)}
+.obj-item:hover{border-color:var(--primary,#ee266f)}
+.discord-preview{background:#313338;border-left:4px solid var(--primary,#ee266f);border-radius:10px;padding:14px;font-size:12px;color:#f2f3f5}
+.discord-preview .embed-title{font-weight:700;border-left:4px solid #ee266f;padding-left:9px;margin-bottom:8px}
+.effect-row,.reward-row,.objective-row{display:grid;gap:6px;grid-template-columns:1.2fr .6fr .6fr 1fr .5fr auto;margin-bottom:6px;align-items:center}
+.objective-row{grid-template-columns:1.4fr .6fr auto}.reward-row{grid-template-columns:1fr .7fr 1fr .5fr auto}
+.drawer{position:fixed;top:0;right:0;width:min(560px,100vw);height:100vh;overflow:auto;background:var(--base-100,#101119);border-left:1px solid var(--line,#343741);padding:20px;z-index:50;box-shadow:-12px 0 40px rgba(0,0,0,.35);display:none}
+.drawer.open{display:block}
+.steps{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}.step{padding:3px 8px;border-radius:999px;background:var(--base-300,#242733);font-size:11px}
+.notice{padding:9px 11px;border-radius:9px;background:var(--base-300,#242733);border:1px solid var(--line,#343741);font-size:12px;margin-bottom:10px}
+code{background:var(--base-300,#242733);padding:1px 5px;border-radius:5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <aside class="side" id="nav"></aside>
+  <main>
+    <div class="top">
+      <div><div class="muted">Panel administracyjny • Economy &amp; Progression</div><h1 style="margin:4px 0 0;font-size:25px;">Centrum Ekwipunku, Aukcji i Zadań</h1></div>
+      <div class="row"><a class="btn sec" href="/economy.html">Ekonomia</a><a class="btn sec" href="/anime-collection.html">Anime Collection</a><a class="btn sec" href="/">← Dashboard</a></div>
+    </div>
+    <div id="status" class="muted" style="margin-bottom:10px">Ładowanie…</div>
+    <div id="content"></div>
+  </main>
+</div>
+<div class="drawer" id="drawer"></div>
+<script>
+const navItems=[
+  ["group","Economy & Progression"],
+  ["inventory","Inventory"],["items","Item Editor"],["effects","Active Effects"],
+  ["group","Auction House"],
+  ["auctions","Auction House"],["auctionHistory","Auction History"],["auctionConfig","Auction Config"],
+  ["group","Quest Engine"],
+  ["quests","Quest Overview"],["questLibrary","Quest Library"],["questBuilder","Quest Builder"],["schedule","Quest Schedule"],["rewards","Reward Editor"],
+  ["group","Users & System"],
+  ["users","User Progress"],["config","Configuration"],["audit","Audit Logs"]
+];
+let guildId=new URLSearchParams(location.search).get("guild"),data=null,active="inventory",notice="",userData=null,selectedUser="",currentItem=null,currentQuest=null,itemDefsPage={items:[],total:0,page:0,pageSize:20},auctionList=[];
+const navEl=document.getElementById("nav"),content=document.getElementById("content"),statusEl=document.getElementById("status"),drawer=document.getElementById("drawer");
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const dt=t=>t?new Date(t*1000).toLocaleString("pl-PL"):"—";
+const api=(p,o)=>fetch(p,{credentials:"same-origin",...o}).then(async r=>{const b=await r.json().catch(()=>({}));if(!r.ok)throw new Error(b?.error?.message||`HTTP ${r.status}`);return b});
+const jsonReq=(method,body)=>({method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+const table=(cols,rows,cls="")=>!rows.length?'<div class="muted">Brak danych.</div>':`<div style="overflow:auto"><table><thead><tr>${cols.map(c=>`<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr class="${cls}">${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+const money=v=>`${Number(v||0).toLocaleString("pl-PL")} monet`;
+const rarityColor=r=>({common:"#94A3B8",uncommon:"#22C55E",rare:"#3B82F6",epic:"#A855F7",legendary:"#F59E0B",mythic:"#EF4444",limited:"#EC4899"}[r]||"#94A3B8");
+const rarityLabel=r=>({common:"Zwykła",uncommon:"Niepospolita",rare:"Rzadka",epic:"Epicka",legendary:"Legendarna",mythic:"Mityczna",limited:"Limitowana"}[r]||r);
+const difficultyLabel=d=>({easy:"Łatwe",medium:"Średnie",hard:"Trudne",optional:"Opcjonalne"}[d]||d);
+const objectiveRegistry=()=>(data?.quests?.objectiveRegistry||[]);
+const effectLabels={"GRANT_XP_BOOST":"Bonus XP","GRANT_MONEY_BOOST":"Bonus monet","GRANT_EXTRA_ROLLS":"Dodatkowe losowania","GRANT_QUEST_REROLL":"Wymiana zadania","GRANT_AUCTION_SLOT":"Slot aukcji","EQUIP_PROFILE_FRAME":"Ramka profilu","EQUIP_PROFILE_BACKGROUND":"Tło profilu","GRANT_CURRENCY":"Monety","GRANT_XP":"XP","GRANT_ITEM":"Przedmiot","AUCTION_SLOT":"Slot aukcji","PROFILE_FRAME":"Ramka profilu","PROFILE_BACKGROUND":"Tło profilu","TITLE":"Tytuł","BADGE":"Odznaka"};
+const effectOptions=Object.keys(effectLabels).filter(k=>k.startsWith("GRANT_")||k.startsWith("EQUIP_"));
+const bars=(rows,label,value,color="#ee266f")=>{const max=Math.max(1,...rows.map(r=>Number(r[value]||0)));return rows.length?rows.map(r=>`<div style="margin-bottom:8px"><div class="row" style="justify-content:space-between"><span>${esc(r[label])}</span><b>${esc(r[value])}</b></div><div class="track"><div class="bar" style="width:${Math.round(Number(r[value]||0)/max*100)}%;background:${color}"></div></div></div>`).join(""):'<div class="muted">Brak danych.</div>'};
+function flash(msg){notice=msg;statusEl.textContent=msg;load(false).catch(e=>statusEl.textContent="Błąd: "+e.message)}
+function renderNav(){navEl.innerHTML=navItems.map(([id,label])=>id==="group"?`<div class="group">${label}</div>`:`<button class="${active===id?"active":""}" data-t="${id}">${label}</button>`).join("");navEl.querySelectorAll("button").forEach(b=>b.onclick=()=>{active=b.dataset.t;drawer.classList.remove("open");renderNav();render();if(active==="items")loadItemDefinitions();if(active==="auctions")loadAuctions()})}
+async function load(showStatus=true){
+  if(!guildId){const g=await api("/api/v1/guilds");if(!g.length)throw new Error("Brak serwerów.");guildId=g[0].id}
+  data=await api(`/api/v1/guilds/${guildId}/progression`);
+  if(showStatus)statusEl.textContent=`Załadowano dane serwera ${guildId}.`+(notice?` • ${notice}`:"");
+  renderNav();render();
+  if(active==="items")loadItemDefinitions();
+  if(active==="auctions")loadAuctions();
+}
+
+// ---------------------------------------------------------------- inventory
+function renderInventory(){
+  const inv=data.inventory||{},s=inv.stats||{},a=inv.analytics||{};
+  const tx=(a.transactions||[]);
+  content.innerHTML=`
+  ${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="grid">
+    ${[["Definicje przedmiotów",s.definitions],["Przedmioty w obiegu",s.itemsInCirculation],["Zarezerwowane",s.reserved],["Aktywne efekty",s.activeEffects]].map(([l,v])=>`<div class="panel stat"><span class="muted">${l}</span><b>${esc(v)}</b></div>`).join("")}
+  </div>
+  <div class="grid2">
+    <div class="panel"><b>Rozkład rzadkości</b>${bars(a.rarityDistribution||[],"rarity","quantity", "#3B82F6")}</div>
+    <div class="panel"><b>Najczęściej używane przedmioty</b>${table(["Przedmiot","Użycia","Ilość"],(a.mostUsed||[]).map(x=>[`${esc(x.name)} <code>${esc(x.definitionId)}</code>`,esc(x.uses),esc(x.quantity)]))}</div>
+  </div>
+  <div class="panel"><b>Definicje przedmiotów</b><div class="row" style="margin-bottom:8px"><button class="btn" onclick="active='items';renderNav();render();loadItemDefinitions()">Otwórz edytor przedmiotów</button><button class="btn sec" onclick="active='effects';renderNav();render()">Aktywne efekty</button></div>${table(["Grafika","Nazwa","ID","Typ","Rzadkość","Cena","Status"],(inv.definitions||[]).slice(0,40).map(d=>[esc(d.emoji||"📦"),esc(d.name),`<code>${esc(d.id)}</code>`,esc(d.itemType),`<span class="chip" style="border-color:${rarityColor(d.rarity)}">${rarityLabel(d.rarity)}</span>`,money(d.basePrice),d.active?"aktywny":"archiwum"]))}</div>
+  <div class="panel"><b>Historia przyznawania i usuwania</b>${table(["Czas","Użytkownik","Przedmiot","Zmiana","Typ","Moduł","Powód"],tx.map(t=>[dt(t.createdAt),`<@${esc(t.userId)}>`,`${esc(t.name)} <code>${esc(t.definitionId)}</code>`,esc(t.amount),esc(t.kind),esc(t.module),esc(t.reason)]))}</div>`;
+}
+
+// ---------------------------------------------------------------- item editor
+let itemEffects=[];
+function blankItem(){return{id:"",name:"",description:"",category:"general",item_type:"custom",rarity:"common",image:"",emoji:"📦",max_stack:1,base_price:0,sellable:true,tradeable:true,auctionable:true,usable:false,equippable:false,removable:true,expires_seconds:0,requirements:{},effects:[],metadata:{},active:false,version:1};}
+function previewDiscordItem(d){
+  const color=rarityColor(d.rarity);
+  return `<div class="discord-preview" style="border-left-color:${color}"><div class="embed-title" style="border-left-color:${color}">${esc(d.emoji||"📦")} ${esc(d.name||"Nazwa przedmiotu")}</div><div>${esc(d.description||"Opis przedmiotu pojawi się tutaj.")}</div><div class="muted" style="margin-top:8px">${rarityLabel(d.rarity)} • ${esc(d.item_type)} • ${d.max_stack>1?`stack do ${d.max_stack}`:"unikalny"} • ${money(d.base_price)}</div><div style="margin-top:8px">${itemEffects.length?itemEffects.map(e=>`<div>✨ <b>${esc(effectLabels[e.type]||e.type)}</b> ${esc(e.value)}${e.duration?` • ${Math.round(e.duration/60)} min`:""}${e.item?` • ${esc(e.item)}`:""}</div>`).join(""):'<span class="muted">Brak efektów.</span>'}</div></div>`;
+}
+function renderItems(){
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="panel"><b>Biblioteka definicji przedmiotów</b>
+    <div class="form-grid" style="margin:10px 0">
+      <div><label>Szukaj</label><input id="item-search" placeholder="Nazwa lub ID"></div>
+      <div><label>Typ</label><select id="item-type-filter"><option value="">Wszystkie</option>${["consumable","cosmetic","booster","material","ticket","equipment","collectible","character","custom"].map(t=>`<option value="${t}">${t}</option>`).join("")}</select></div>
+      <div><label>Rzadkość</label><select id="item-rarity-filter"><option value="">Wszystkie</option>${["common","uncommon","rare","epic","legendary","mythic","limited"].map(r=>`<option value="${r}">${rarityLabel(r)}</option>`).join("")}</select></div>
+      <div><label>Status</label><select id="item-status-filter"><option value="">Wszystkie</option><option value="active">Aktywne</option><option value="archived">Archiwalne</option></select></div>
+      <div><label>Sortowanie</label><select id="item-sort"><option value="rarity">Rzadkość</option><option value="name">Nazwa</option><option value="price">Cena</option><option value="type">Typ</option></select></div>
+    </div>
+    <div class="row" style="margin-bottom:8px"><button class="btn sec" id="item-filter-btn">Filtruj</button><button class="btn" id="item-new-btn">Nowy przedmiot</button><button class="btn sec" id="item-prev-btn">◀</button><span id="item-page-info" class="muted"></span><button class="btn sec" id="item-next-btn">▶</button></div>
+    <div id="item-list"></div>
+  </div>
+  <div class="grid2">
+    <div class="panel" id="item-editor"></div>
+    <div class="panel"><b>Podgląd Components V2</b><div id="item-preview" style="margin-top:10px"></div><div style="margin-top:12px"><b>Operacje</b><div class="form-grid" style="margin-top:8px"><div><label>Użytkownik (ID) do przyznania</label><input id="grant-user" placeholder="123456789012345678"></div><div><label>Ilość</label><input id="grant-qty" type="number" value="1" min="1"></div><div><label>Powód</label><input id="grant-reason" placeholder="Nagroda"></div></div><div class="row" style="margin-top:8px"><button class="btn ok" id="grant-item-btn">Przyznaj użytkownikowi</button></div></div></div>
+  </div>`;
+  document.getElementById("item-filter-btn").onclick=()=>loadItemDefinitions(0);
+  document.getElementById("item-new-btn").onclick=()=>{currentItem=blankItem();itemEffects=[];renderItemEditor()};
+  document.getElementById("item-prev-btn").onclick=()=>{const p=Math.max(0,itemDefsPage.page-1);loadItemDefinitions(p)};
+  document.getElementById("item-next-btn").onclick=()=>{const p=itemDefsPage.page+1;if(p*itemDefsPage.pageSize<itemDefsPage.total)loadItemDefinitions(p)};
+  document.getElementById("grant-item-btn").onclick=async()=>{try{if(!currentItem?.id)throw new Error("Najpierw wybierz lub zapisz przedmiot.");const userId=document.getElementById("grant-user").value.trim(),quantity=Number(document.getElementById("grant-qty").value),reason=document.getElementById("grant-reason").value.trim();const r=await api(`/api/v1/guilds/${guildId}/progression/inventory/grant`,jsonReq("POST",{userId,itemId:currentItem.id,quantity,reason}));flash(r.message||"Przyznano przedmiot.")}catch(e){flash("Błąd: "+e.message)}};
+  renderItemEditor();
+  if(itemDefsPage.items.length===0)loadItemDefinitions(0);else renderItemList();
+}
+function renderItemList(){
+  const el=document.getElementById("item-list");if(!el)return;
+  document.getElementById("item-page-info").textContent=`Strona ${itemDefsPage.page+1} • ${itemDefsPage.total} definicji`;
+  el.innerHTML=table(["Grafika","Nazwa","ID","Typ","Rzadkość","Cena","Egzemplarze","Status","Akcje"],itemDefsPage.items.map(d=>[esc(d.emoji||"📦"),esc(d.name),`<code>${esc(d.id)}</code>`,esc(d.itemType),`<span class="chip" style="border-color:${rarityColor(d.rarity)}">${rarityLabel(d.rarity)}</span>`,money(d.basePrice),esc(d.maxStack>1?`stack ${d.maxStack}`:"unikalny"),d.active?"aktywny":"archiwum",`<button class="btn sec" data-edit="${esc(d.id)}">Edytuj</button>`]));
+  el.querySelectorAll("[data-edit]").forEach(b=>b.onclick=()=>openItem(b.dataset.edit));
+}
+async function loadItemDefinitions(page=itemDefsPage.page){
+  const q=new URLSearchParams({page:String(page),pageSize:"20",search:document.getElementById("item-search")?.value||"",type:document.getElementById("item-type-filter")?.value||"",rarity:document.getElementById("item-rarity-filter")?.value||"",status:document.getElementById("item-status-filter")?.value||"",sort:document.getElementById("item-sort")?.value||"rarity"});
+  try{itemDefsPage=await api(`/api/v1/guilds/${guildId}/progression/inventory?${q}`);renderItemList()}catch(e){statusEl.textContent="Błąd: "+e.message}
+}
+function openItem(id){const d=(data.inventory.definitions||[]).find(x=>x.id===id)||itemDefsPage.items.find(x=>x.id===id);if(!d)return;currentItem={...blankItem(),id:d.id,name:d.name,description:d.description||'',category:d.category||'general',item_type:d.itemType||d.item_type||'custom',rarity:d.rarity||'common',image:d.image||'',emoji:d.emoji||'📦',max_stack:d.maxStack??d.max_stack??1,base_price:d.basePrice??d.base_price??0,sellable:d.sellable!==false,tradeable:d.tradeable!==false,auctionable:d.auctionable!==false,usable:!!d.usable,equippable:!!d.equippable,removable:d.removable!==false,expires_seconds:d.expiresSeconds??d.expires_seconds??0,requirements:d.requirements||{},effects:d.effects||[],metadata:d.metadata||{},active:!!d.active,version:d.version||1};itemEffects=Array.isArray(d.effects)?d.effects.map(e=>({...e})):[];renderItemEditor()}
+function renderItemEditor(){
+  const d=currentItem||blankItem();
+  const el=document.getElementById("item-editor");if(!el)return;
+  el.innerHTML=`<b>Edytor przedmiotu</b><div class="muted" style="margin:4px 0 10px">Wersja: ${esc(d.version||1)} • ID definicji jest niezmienne po utworzeniu. Zmiany efektów tworzą nową wersję definicji, a istniejące egzemplarze zachowują wcześniej nadane efekty.</div>
+  <div class="form-grid">
+    <div><label>ID</label><input id="f-id" value="${esc(d.id)}" ${d.id?"readonly":""} placeholder="np. xp_booster"></div>
+    <div><label>Nazwa</label><input id="f-name" value="${esc(d.name)}"></div>
+    <div style="grid-column:1/-1"><label>Opis</label><textarea id="f-desc">${esc(d.description)}</textarea></div>
+    <div><label>Kategoria</label><input id="f-category" value="${esc(d.category)}"></div>
+    <div><label>Typ</label><select id="f-type">${["consumable","cosmetic","booster","material","ticket","equipment","collectible","character","custom"].map(t=>`<option value="${t}" ${d.item_type===t?"selected":""}>${t}</option>`).join("")}</select></div>
+    <div><label>Rzadkość</label><select id="f-rarity">${["common","uncommon","rare","epic","legendary","mythic","limited"].map(r=>`<option value="${r}" ${d.rarity===r?"selected":""}>${rarityLabel(r)}</option>`).join("")}</select></div>
+    <div><label>Emoji</label><input id="f-emoji" value="${esc(d.emoji)}"></div>
+    <div><label>Grafika (URL)</label><input id="f-image" value="${esc(d.image)}"></div>
+  </div>
+  <div class="form-grid" style="margin-top:10px">
+    <div><label>Maksymalny stack</label><input id="f-stack" type="number" min="1" value="${esc(d.max_stack)}"></div>
+    <div><label>Cena bazowa</label><input id="f-price" type="number" min="0" value="${esc(d.base_price)}"></div>
+    <div><label>Czas ważności (sekundy, 0 = brak)</label><input id="f-expires" type="number" min="0" value="${esc(d.expires_seconds)}"></div>
+  </div>
+  <div class="row" style="margin-top:10px">${[["sellable","Sprzedawalny"],["tradeable","Przekazywalny"],["auctionable","Na aukcję"],["usable","Używalny"],["equippable","Wyposażalny"],["removable","Usuwalny"],["active","Aktywny"]].map(([k,l])=>`<label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="f-${k}" ${d[k]?"checked":""} style="width:auto"> ${l}</label>`).join("")}</div>
+  <div style="margin-top:12px"><div class="row" style="justify-content:space-between"><b>Efekty</b><button class="btn sec" id="add-effect-btn">+ Dodaj efekt</button></div><div id="effect-rows" style="margin-top:8px"></div></div>
+  <div class="row" style="margin-top:14px"><button class="btn sec" id="save-draft-btn">Zapisz szkic</button><button class="btn ok" id="publish-btn">Opublikuj</button><button class="btn sec" id="duplicate-btn">Duplikuj</button><button class="btn danger" id="archive-btn">Archiwizuj</button></div>`;
+  document.getElementById("add-effect-btn").onclick=()=>{itemEffects.push({type:"GRANT_XP_BOOST",value:0.5,duration:3600,item:"",quantity:1});renderEffectRows()};
+  document.getElementById("save-draft-btn").onclick=()=>saveItem(false);
+  document.getElementById("publish-btn").onclick=()=>saveItem(true);
+  document.getElementById("duplicate-btn").onclick=async()=>{try{if(!d.id)throw new Error("Najpierw zapisz przedmiot.");const newId=prompt("Nowe ID kopii:");if(!newId)return;const r=await api(`/api/v1/guilds/${guildId}/progression/items/${encodeURIComponent(d.id)}/duplicate`,jsonReq("POST",{newId}));flash("Utworzono kopię: "+r.item.id)}catch(e){flash("Błąd: "+e.message)}};
+  document.getElementById("archive-btn").onclick=async()=>{try{if(!d.id)throw new Error("Brak ID przedmiotu.");if(!confirm("Zarchiwizować ten przedmiot? Nie zostanie usunięty z ekwipunków."))return;await api(`/api/v1/guilds/${guildId}/progression/items/${encodeURIComponent(d.id)}/archive`,jsonReq("POST",{}));flash("Przedmiot zarchiwizowany.")}catch(e){flash("Błąd: "+e.message)}};
+  renderEffectRows();
+  document.getElementById("item-preview").innerHTML=previewDiscordItem(d);
+}
+function renderEffectRows(){
+  const el=document.getElementById("effect-rows");if(!el)return;
+  el.innerHTML=itemEffects.map((e,i)=>`<div class="effect-row"><select data-ei="${i}" data-ef="type">${effectOptions.map(t=>`<option value="${t}" ${e.type===t?"selected":""}>${effectLabels[t]} (${t})</option>`).join("")}</select><input data-ei="${i}" data-ef="value" type="number" step="any" value="${esc(e.value??0)}" placeholder="Wartość"><input data-ei="${i}" data-ef="duration" type="number" value="${esc(e.duration??0)}" placeholder="Czas (s)"><input data-ei="${i}" data-ef="item" value="${esc(e.item||"")}" placeholder="ID przedmiotu (GRANT_ITEM)"><input data-ei="${i}" data-ef="quantity" type="number" min="1" value="${esc(e.quantity??1)}" placeholder="Ilość"><button class="btn danger" data-rm="${i}">✕</button></div>`).join("")||'<div class="muted">Brak efektów — dodaj efekt, aby przedmiot działał.</div>';
+  el.querySelectorAll("[data-ef]").forEach(inp=>inp.oninput=()=>{const i=Number(inp.dataset.ei),f=inp.dataset.ef;itemEffects[i][f]=f==="type"||f==="item"?(f==="item"?inp.value:inp.value):Number(inp.value);updateItemPreview()});
+  el.querySelectorAll("[data-rm]").forEach(b=>b.onclick=()=>{itemEffects.splice(Number(b.dataset.rm),1);renderEffectRows();updateItemPreview()});
+  updateItemPreview();
+}
+function collectItem(activeOverride){
+  const v=id=>document.getElementById(id)?.value||"";
+  const c=id=>!!document.getElementById(id)?.checked;
+  const d={id:v("f-id").trim(),name:v("f-name").trim(),description:v("f-desc").trim(),category:v("f-category").trim()||"general",item_type:v("f-type"),rarity:v("f-rarity"),image:v("f-image").trim(),emoji:v("f-emoji").trim()||"📦",max_stack:Number(v("f-stack")||1),base_price:Number(v("f-price")||0),sellable:c("f-sellable"),tradeable:c("f-tradeable"),auctionable:c("f-auctionable"),usable:c("f-usable"),equippable:c("f-equippable"),removable:c("f-removable"),expires_seconds:Number(v("f-expires")||0),requirements:currentItem?.requirements||{},effects:itemEffects.map(e=>({type:e.type,value:Number(e.value||0),duration:Number(e.duration||0),...(e.type==="GRANT_ITEM"?{item:e.item,quantity:Number(e.quantity||1)}:{})})),metadata:currentItem?.metadata||{},active:activeOverride!==undefined?activeOverride:c("f-active"),version:currentItem?.version||1};
+  return d;
+}
+function updateItemPreview(){const el=document.getElementById("item-preview");if(el)el.innerHTML=previewDiscordItem(collectItem());const d=collectItem();currentItem={...currentItem,...d};}
+async function saveItem(active){
+  try{const def=collectItem(active);const r=await api(`/api/v1/guilds/${guildId}/progression/items`,jsonReq("POST",def));currentItem=r.item;itemEffects=(r.item.effects||[]).map(e=>({...e}));flash(`Zapisano przedmiot ${r.item.id} (wersja ${r.item.version}).`)}catch(e){flash("Błąd: "+e.message)}
+}
+
+// ---------------------------------------------------------------- effects
+function renderEffects(){
+  const es=data.effectSettings||{};const rows=(data.inventory.effects||[]);
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="panel"><b>Aktywne efekty użytkowników</b>${table(["Użytkownik","Efekt","Wartość","Źródło","Start","Wygasa","Pozostało","Akcje"],rows.map(e=>[`<@${esc(e.userId)}>`,esc(effectLabels[e.effectType]||e.effectType),esc(e.value),esc(e.source),dt(e.startedAt),e.expiresAt?dt(e.expiresAt):"bezterminowo",e.expiresAt?`<t:${e.expiresAt}:R>`.replace(/<t:(\d+):R>/,"za "+Math.max(0,Math.round(e.expiresAt-Date.now()/1000))+" s"):"∞",`<button class="btn danger" data-cancel-effect="${esc(e.userId)}|${esc(e.effectType)}|${esc(e.startedAt)}">Anuluj</button>`]))}</div>
+  <div class="panel"><b>Zasady łączenia boosterów</b><div class="form-grid" style="margin-top:8px">
+    <div><label>Tryb łączenia</label><select id="ef-mode">${[["extend","Przedłużanie czasu"],["replace","Zastąpienie nowym efektem"],["max","Łączenie do maksimum"],["reject","Odrzucenie kolejnego efektu"]].map(([k,l])=>`<option value="${k}" ${es.mergeMode===k?"selected":""}>${l}</option>`).join("")}</select></div>
+    <div><label>Maksymalny bonus (np. 5 = 500%)</label><input id="ef-max" type="number" step="0.1" value="${esc(es.maxBonus??5)}"></div>
+    <div><label>Maksymalny czas trwania (sekundy)</label><input id="ef-dur" type="number" value="${esc(es.maxDurationSeconds??86400)}"></div>
+    <div><label>Kumulacja biletów wymiany</label><select id="ef-roll"><option value="true" ${es.allowRerollStacking!==false?"selected":""}>Tak</option><option value="false" ${es.allowRerollStacking===false?"selected":""}>Nie</option></select></div>
+  </div><div class="row" style="margin-top:12px"><button class="btn" id="ef-save">Zapisz zasady</button></div></div>`;
+  document.getElementById("ef-save").onclick=async()=>{try{await api(`/api/v1/guilds/${guildId}/progression/effects/settings`,jsonReq("PATCH",{mergeMode:document.getElementById("ef-mode").value,maxBonus:Number(document.getElementById("ef-max").value),maxDurationSeconds:Number(document.getElementById("ef-dur").value),allowRerollStacking:document.getElementById("ef-roll").value==="true"}));flash("Zapisano zasady efektów.")}catch(e){flash("Błąd: "+e.message)}};
+}
+
+// ---------------------------------------------------------------- auctions
+function auctionFilters(){return{tab:"all",rarity:"",minPrice:"",maxPrice:"",sourceType:"",sellerId:"",endingWithin:"",search:"",sort:"newest"}}
+let auctionFilter=auctionFilters();
+async function loadAuctions(){
+  try{
+    const q=new URLSearchParams();Object.entries(auctionFilter).forEach(([k,v])=>{if(v!=="")q.set(k,String(v))});
+    const r=await api(`/api/v1/guilds/${guildId}/progression/auctions?${q}`);auctionList=r.items||[];renderAuctions(r.stats||{});
+  }catch(e){statusEl.textContent="Błąd: "+e.message}
+}
+function renderAuctions(analytics){
+  const st=(data.auctions?.stats)||{};const an=analytics||data.auctions?.analytics||{};
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="grid">
+    ${[["Aktywne aukcje",st.active],["Zakończone sprzedaże",st.sold],["Łączny obrót",money(st.volume)],["Pobrane prowizje",money(st.fees)],["Zarezerwowane środki",money(st.reserved)],["Średnia sprzedaż",Number(st.avgPrice||0).toFixed(2)]].map(([l,v])=>`<div class="panel stat"><span class="muted">${l}</span><b>${esc(v)}</b></div>`).join("")}
+  </div>
+  <div class="grid2">
+    <div class="panel"><b>Obrót w czasie</b>${bars((an.turnoverByDay||[]).slice().reverse().map(x=>({day:x.day||"—",volume:x.volume||0})),"day","volume","#2f7d57")}</div>
+    <div class="panel"><b>Liczba ofert w czasie</b>${bars((an.bidsByDay||[]).slice().reverse().map(x=>({day:x.day||"—",bids:x.bids||0})),"day","bids","#3B82F6")}</div>
+    <div class="panel"><b>Popularność kategorii</b>${bars(an.categories||[],"sourceType","count")}</div>
+    <div class="panel"><b>Średnia cena postaci</b><b style="font-size:22px">${Number(an.avgCharacterPrice||0).toFixed(2)}</b><div class="muted">Średnia cena sprzedaży aukcji postaci</div></div>
+  </div>
+  <div class="panel"><b>Filtry i sortowanie</b><div class="form-grid" style="margin-top:8px">
+    <div><label>Zakładka</label><select id="af-tab">${[["all","Wszystkie"],["characters","Postacie anime"],["items","Przedmioty"],["mine","Moje aukcje"],["bids","Moje oferty"],["watchlist","Obserwowane"],["history","Historia"]].map(([k,l])=>`<option value="${k}" ${auctionFilter.tab===k?"selected":""}>${l}</option>`).join("")}</select></div>
+    <div><label>Rzadkość</label><select id="af-rarity"><option value="">Wszystkie</option>${["common","uncommon","rare","epic","legendary","mythic","limited"].map(r=>`<option value="${r}" ${auctionFilter.rarity===r?"selected":""}>${rarityLabel(r)}</option>`).join("")}</select></div>
+    <div><label>Typ źródła</label><select id="af-source"><option value="">Wszystkie</option><option value="character" ${auctionFilter.sourceType==="character"?"selected":""}>Postać</option><option value="item" ${auctionFilter.sourceType==="item"?"selected":""}>Przedmiot</option></select></div>
+    <div><label>Cena od</label><input id="af-min" type="number" value="${esc(auctionFilter.minPrice)}"></div>
+    <div><label>Cena do</label><input id="af-max" type="number" value="${esc(auctionFilter.maxPrice)}"></div>
+    <div><label>Kończy się w ciągu (s)</label><input id="af-within" type="number" value="${esc(auctionFilter.endingWithin)}"></div>
+    <div><label>Sprzedający (ID)</label><input id="af-seller" value="${esc(auctionFilter.sellerId)}"></div>
+    <div><label>Szukaj</label><input id="af-search" value="${esc(auctionFilter.search)}"></div>
+    <div><label>Sortowanie</label><select id="af-sort">${[["newest","Najnowsze"],["ending","Kończące się najwcześniej"],["cheap","Najtańsze"],["expensive","Najdroższe"],["bids","Najwięcej ofert"]].map(([k,l])=>`<option value="${k}" ${auctionFilter.sort===k?"selected":""}>${l}</option>`).join("")}</select></div>
+    <div><label>Seria anime</label><input id="af-series" value="${esc(auctionFilter.series||"")}"></div>
+  </div><div class="row" style="margin-top:10px"><button class="btn" id="af-apply">Zastosuj filtry</button><button class="btn sec" id="af-reset">Wyczyść</button></div></div>
+  <div class="panel"><b>Aukcje</b>${table(["Przedmiot","Sprzedający","Prowadzący","Cena startowa","Aktualna cena","Kup teraz","Oferty","Koniec","Status"],auctionList.map(a=>[`<a href="#" data-auction="${esc(a.id)}">${esc(a.item_name)}</a> <span class="chip" style="border-color:${rarityColor(a.rarity)}">${rarityLabel(a.rarity)}</span>`,`<@${esc(a.seller_id)}>`,a.current_bidder_id?`<@${esc(a.current_bidder_id)}>`:"—",money(a.starting_price),money(a.current_price),a.buy_now?money(a.buy_now):"—",esc(a.bid_count),dt(a.ends_at),`<span class="chip">${esc(a.status)}</span>`]),"clickable")}</div>`;
+  document.getElementById("af-apply").onclick=()=>{auctionFilter={tab:document.getElementById("af-tab").value,rarity:document.getElementById("af-rarity").value,minPrice:document.getElementById("af-min").value,maxPrice:document.getElementById("af-max").value,sourceType:document.getElementById("af-source").value,sellerId:document.getElementById("af-seller").value.trim(),endingWithin:document.getElementById("af-within").value,search:document.getElementById("af-search").value.trim(),sort:document.getElementById("af-sort").value,series:document.getElementById("af-series").value.trim()};loadAuctions()};
+  document.getElementById("af-reset").onclick=()=>{auctionFilter=auctionFilters();loadAuctions()};
+  content.querySelectorAll("[data-auction]").forEach(a=>a.onclick=async ev=>{ev.preventDefault();openAuctionDrawer(a.dataset.auction)});
+}
+async function openAuctionDrawer(id){
+  try{
+    const d=await api(`/api/v1/guilds/${guildId}/progression/auctions/${encodeURIComponent(id)}`);
+    drawer.innerHTML=`<div class="row" style="justify-content:space-between"><b>Szczegóły aukcji</b><button class="btn sec" id="drawer-close">✕</button></div>
+    <div class="panel" style="margin-top:12px"><h3 style="margin-top:0">${esc(d.item_name)}</h3><div class="muted">${rarityLabel(d.rarity)} • ${esc(d.source_type)} • status <span class="chip">${esc(d.status)}</span> • ID <code>${esc(d.id)}</code></div>
+    ${d.image?`<img src="${esc(d.image)}" style="max-width:100%;border-radius:10px;margin-top:10px">`:""}
+    <div class="form-grid" style="margin-top:10px"><div><span class="muted">Sprzedający</span><div><@${esc(d.seller_id)}></div></div><div><span class="muted">Prowadzący</span><div>${d.current_bidder_id?`<@${esc(d.current_bidder_id)}>`:"brak"}</div></div><div><span class="muted">Cena startowa</span><div>${money(d.starting_price)}</div></div><div><span class="muted">Aktualna cena</span><div>${money(d.current_price)}</div></div><div><span class="muted">Kup teraz</span><div>${d.buy_now?money(d.buy_now):"—"}</div></div><div><span class="muted">Min. cena</span><div>${d.min_price?money(d.min_price):"—"}</div></div><div><span class="muted">Koniec</span><div>${dt(d.ends_at)}</div></div><div><span class="muted">Przedłużenia</span><div>${esc(d.extended_seconds)} s</div></div><div><span class="muted">Obserwujących</span><div>${esc(d.watchers)}</div></div></div></div>
+    <div class="panel"><b>Historia ofert</b>${table(["Użytkownik","Kwota","Auto max","Czas"],(d.bids||[]).map(b=>[`<@${esc(b.userId)}>`,money(b.amount),b.maxAuto?money(b.maxAuto):"—",dt(b.createdAt)]))}</div>
+    <div class="panel"><b>Historia statusów</b>${table(["Z","Do","Powód","Czas"],(d.statusHistory||[]).map(h=>[esc(h.from||"—"),esc(h.to),esc(h.reason),dt(h.createdAt)]))}</div>
+    <div class="panel"><b>Rezerwacje</b>${table(["Użytkownik","Przedmiot","Ilość","Rodzaj","Status","Wygasa"],(d.reservations||[]).map(r=>[`<@${esc(r.userId)}>`,`<code>${esc(r.definitionId)}</code>`,esc(r.quantity),esc(r.kind),esc(r.status),dt(r.expiresAt)]))}</div>
+    <div class="panel"><b>Rozliczenie</b>${d.settlement?table(["Sprzedający","Zwycięzca","Cena","Prowizja","Dla sprzedającego","Status"],[[`<@${esc(d.settlement.sellerId)}>`,d.settlement.winnerId?`<@${esc(d.settlement.winnerId)}>`:"—",money(d.settlement.finalPrice),money(d.settlement.fee),money(d.settlement.sellerAmount),esc(d.settlement.status)]]):'<span class="muted">Brak rozliczenia.</span>'}</div>
+    ${d.status==="ACTIVE"?`<div class="panel"><b>Anulowanie administracyjne</b><div style="margin-top:8px"><label>Powód (wymagany)</label><input id="cancel-reason" placeholder="Powód anulowania"></div><button class="btn danger" id="cancel-auction-btn" style="margin-top:8px">Anuluj aukcję</button></div>`:""}`;
+    drawer.classList.add("open");
+    document.getElementById("drawer-close").onclick=()=>drawer.classList.remove("open");
+    const cancelBtn=document.getElementById("cancel-auction-btn");if(cancelBtn)cancelBtn.onclick=async()=>{const reason=document.getElementById("cancel-reason").value.trim();if(!reason)return alert("Podaj powód.");if(!confirm("Anulować aukcję? Wszystkie rezerwacje zostaną zwolnione."))return;try{await api(`/api/v1/guilds/${guildId}/progression/auctions/${encodeURIComponent(id)}/cancel`,jsonReq("POST",{reason}));drawer.classList.remove("open");flash("Aukcja anulowana administracyjnie.")}catch(e){alert("Błąd: "+e.message)}};
+  }catch(e){alert("Błąd: "+e.message)}
+}
+function renderAuctionHistory(){
+  const h=data.auctions.history||[];
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}<div class="panel"><b>Historia rozliczeń aukcji</b>${table(["Aukcja","Przedmiot","Sprzedający","Zwycięzca","Cena","Prowizja","Dla sprzedającego","Status","Czas"],h.map(x=>[`<code>${esc(x.auctionId)}</code>`,esc(x.itemName||"—"),`<@${esc(x.sellerId)}>`,x.winnerId?`<@${esc(x.winnerId)}>`:"—",money(x.finalPrice),money(x.fee),money(x.sellerAmount),`<span class="chip">${esc(x.status)}</span>`,dt(x.createdAt)]))}</div>`;
+}
+function renderAuctionConfig(){
+  const s=data.auctions?.settings||{};
+  const f=(id,label,val,type="number")=>`<div><label>${label}</label><input id="${id}" type="${type}" value="${esc(val)}"></div>`;
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="panel"><b>Konfiguracja Auction House</b><div class="muted">Zmiany nie modyfikują warunków już aktywnych aukcji — aukcja zapisuje prowizję i czas w chwili utworzenia.</div>
+  <div class="form-grid" style="margin-top:10px">
+    <div><label>Moduł włączony</label><select id="ac-enabled"><option value="true" ${s.enabled?"selected":""}>Tak</option><option value="false" ${!s.enabled?"selected":""}>Nie</option></select></div>
+    ${f("ac-max-active","Maks. aktywne aukcje na użytkownika",s.maxActivePerUser)}
+    ${f("ac-min-dur","Min. czas trwania (min)",s.minDurationMinutes)}
+    ${f("ac-max-dur","Maks. czas trwania (min)",s.maxDurationMinutes)}
+    ${f("ac-fee","Prowizja (%)",s.feePercent)}
+    ${f("ac-inc-pct","Min. przebicie (%)",s.minIncrementPercent)}
+    ${f("ac-inc-flat","Min. przebicie (monety)",s.minIncrementFlat)}
+    ${f("ac-listing","Opłata za wystawienie",s.listingFee)}
+    ${f("ac-min-price","Min. cena początkowa",s.minPrice)}
+    ${f("ac-max-price","Maks. cena",s.maxPrice)}
+    ${f("ac-snipe-sec","Anti-sniping próg (s)",s.antiSnipingSeconds)}
+    ${f("ac-extend-sec","Przedłużenie (s)",s.antiSnipingExtendSeconds)}
+    ${f("ac-max-ext","Maks. łączne przedłużenie (s)",s.maxExtensionSeconds)}
+    ${f("ac-retention","Retencja historii (dni)",s.historyRetentionDays)}
+    <div><label>Anti-sniping</label><select id="ac-snipe"><option value="true" ${s.antiSniping?"selected":""}>Włączony</option><option value="false" ${!s.antiSniping?"selected":""}>Wyłączony</option></select></div>
+    <div><label>Automatyczne licytowanie</label><select id="ac-auto"><option value="true" ${s.autoBidEnabled?"selected":""}>Włączone</option><option value="false" ${!s.autoBidEnabled?"selected":""}>Wyłączone</option></select></div>
+    <div><label>Kup teraz</label><select id="ac-buynow"><option value="true" ${s.buyNowEnabled?"selected":""}>Włączone</option><option value="false" ${!s.buyNowEnabled?"selected":""}>Wyłączone</option></select></div>
+    <div><label>Anulowanie przed ofertą</label><select id="ac-cancel"><option value="true" ${s.allowCancelBeforeBid?"selected":""}>Dozwolone</option><option value="false" ${!s.allowCancelBeforeBid?"selected":""}>Zablokowane</option></select></div>
+    <div><label>Powiadomienia</label><select id="ac-notify"><option value="true" ${s.notificationsEnabled?"selected":""}>Włączone</option><option value="false" ${!s.notificationsEnabled?"selected":""}>Wyłączone</option></select></div>
+    <div><label>Powiadomienia DM</label><select id="ac-dm"><option value="true" ${s.dmNotifications?"selected":""}>Włączone</option><option value="false" ${!s.dmNotifications?"selected":""}>Wyłączone</option></select></div>
+    <div><label>Kanał powiadomień (ID)</label><input id="ac-channel" value="${esc(s.notificationChannel||"")}"></div>
+    <div style="grid-column:1/-1"><label>Dozwolone typy przedmiotów (oddzielone przecinkiem)</label><input id="ac-types" value="${esc((s.allowedItemTypes||[]).join(", "))}"></div>
+    <div><label>Dozwolone kanały (ID, przecinek)</label><input id="ac-channels" value="${esc((s.allowedChannels||[]).join(", "))}"></div>
+    <div><label>Wykluczone role (ID, przecinek)</label><input id="ac-roles" value="${esc((s.excludedRoles||[]).join(", "))}"></div>
+  </div>
+  <div class="panel" style="margin-top:12px"><b>Kalkulator prowizji</b><div class="form-grid"><div><label>Cena sprzedaży</label><input id="calc-price" type="number" value="1000"></div><div><label>Prowizja (%)</label><input id="calc-fee" type="number" step="0.1" value="${esc(s.feePercent??5)}"></div><div><label>Wynik</label><div id="calc-result" class="muted" style="padding-top:8px"></div></div></div></div>
+  <div class="row"><button class="btn" id="ac-save">Zapisz konfigurację</button></div></div>`;
+  const calc=()=>{const p=Number(document.getElementById("calc-price").value||0),f=Number(document.getElementById("calc-fee").value||0),fee=Math.floor(p*f/100);document.getElementById("calc-result").innerHTML=`Sprzedający otrzyma <b>${money(p-fee)}</b>, prowizja <b>${money(fee)}</b>.`};document.getElementById("calc-price").oninput=calc;document.getElementById("calc-fee").oninput=calc;calc();
+  document.getElementById("ac-save").onclick=async()=>{try{const list=id=>document.getElementById(id).value.split(",").map(x=>x.trim()).filter(Boolean);const b=id=>document.getElementById(id).value==="true";const settings={enabled:b("ac-enabled"),maxActivePerUser:Number(document.getElementById("ac-max-active").value),minDurationMinutes:Number(document.getElementById("ac-min-dur").value),maxDurationMinutes:Number(document.getElementById("ac-max-dur").value),feePercent:Number(document.getElementById("ac-fee").value),minIncrementPercent:Number(document.getElementById("ac-inc-pct").value),minIncrementFlat:Number(document.getElementById("ac-inc-flat").value),listingFee:Number(document.getElementById("ac-listing").value),antiSniping:b("ac-snipe"),antiSnipingSeconds:Number(document.getElementById("ac-snipe-sec").value),antiSnipingExtendSeconds:Number(document.getElementById("ac-extend-sec").value),maxExtensionSeconds:Number(document.getElementById("ac-max-ext").value),autoBidEnabled:b("ac-auto"),buyNowEnabled:b("ac-buynow"),minPrice:Number(document.getElementById("ac-min-price").value),maxPrice:Number(document.getElementById("ac-max-price").value),allowedItemTypes:list("ac-types"),allowedChannels:list("ac-channels"),excludedRoles:list("ac-roles"),notificationsEnabled:b("ac-notify"),notificationChannel:document.getElementById("ac-channel").value.trim(),dmNotifications:b("ac-dm"),allowCancelBeforeBid:b("ac-cancel"),historyRetentionDays:Number(document.getElementById("ac-retention").value)};await api(`/api/v1/guilds/${guildId}/progression/auctions/settings`,jsonReq("PATCH",{settings}));flash("Zapisano konfigurację aukcji.")}catch(e){flash("Błąd: "+e.message)}};
+}
+
+// ---------------------------------------------------------------- quests
+function renderQuests(){
+  const q=data.quests||{},st=q.stats||{},an=q.analytics||{};
+  const defs=q.definitions||[];
+  const warnings=[];
+  defs.forEach(d=>{if(!d.active)return;(d.objectives||[]).forEach((o,i)=>{const t=(o.target||0);if(["ANIME_ROLLS","ITEM_SOLD","CHARACTER_PURCHASES","AUCTIONS_WON","AUCTIONS_SOLD"].includes(o.type)&&t>100)warnings.push(`${d.name}: cel ${o.type}=${t} może być niemożliwy przy limitach modułów.`);});if(!(d.rewards||[]).length)warnings.push(`${d.name}: brak nagród.`)});
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="grid">
+    ${[["Aktywne definicje",st.activeDefinitions],["Uczestnicy",an.participants],["Przypisania",st.assignments],["Ukończone",st.completed],["Procent ukończenia",Math.round((an.completionRate||0)*100)+"%"],["Wartość nagród",money(an.rewardValue)],["Odebrane bonusy",st.bonuses],["Średni czas ukończenia",Math.round((an.avgCompletionSeconds||0)/60)+" min"],["Wymiany zadań",an.rerolls],["Seria max",an.maxStreak]].map(([l,v])=>`<div class="panel stat"><span class="muted">${l}</span><b>${esc(v)}</b></div>`).join("")}
+  </div>
+  <div class="grid2">
+    <div class="panel"><b>Ukończenia w czasie</b>${bars((an.completionsByDay||[]).slice().reverse().map(x=>({day:x.day||"—",completed:x.completed})),"day","completed","#2f7d57")}</div>
+    <div class="panel"><b>Rozkład trudności</b>${bars((an.byDifficulty||[]).map(x=>({label:difficultyLabel(x.difficulty),completed:x.completed})),"label","completed")}</div>
+    <div class="panel"><b>Popularne zadania</b>${table(["Zadanie","Przypisania","Ukończenia","Skuteczność"],(an.byDefinition||[]).map(x=>[`${esc(x.name)} <code>${esc(x.definitionId)}</code>`,esc(x.assigned),esc(x.completed),x.assigned?Math.round(x.completed/x.assigned*100)+"%":"—"]))}</div>
+    <div class="panel"><b>Wartość przyznanych nagród</b><b style="font-size:22px">${money(an.rewardValue)}</b><div class="muted">Aktywne serie: ${esc(an.activeStreaks||0)} • średni czas: ${Math.round((an.avgCompletionSeconds||0)/60)} min</div></div>
+  </div>
+  ${warnings.length?`<div class="panel"><b>Ostrzeżenia konfiguracji</b><ul>${warnings.slice(0,20).map(w=>`<li>${esc(w)}</li>`).join("")}</ul></div>`:""}
+  <div class="panel"><b>Definicje zadań</b>${table(["Zadanie","Trudność","Kategoria","Cele","Nagrody","Waga","Status"],defs.map(d=>[`${esc(d.icon||"📜")} ${esc(d.name)} <code>${esc(d.id)}</code>`,difficultyLabel(d.difficulty),esc(d.category),(d.objectives||[]).map(o=>`${o.type} × ${o.target}`).join(", "),(d.rewards||[]).map(r=>`${r.type} ${r.amount??r.item??""}${r.quantity?` ×${r.quantity}`:""}`).join(", "),esc(d.weight),d.active?"aktywna":"wyłączona"]))}</div>`;
+}
+function renderQuestLibrary(){
+  const defs=(data.quests?.definitions||[]);const an=data.quests?.analytics||{};
+  const stats=Object.fromEntries((an.byDefinition||[]).map(x=>[x.definitionId,x]));
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="panel"><div class="row" style="justify-content:space-between"><b>Biblioteka zadań</b><div class="row"><button class="btn" id="ql-new">Nowe zadanie</button><button class="btn sec" id="ql-export">Eksport JSON</button><label class="btn sec" style="margin:0">Import<input type="file" id="ql-import" accept=".json,application/json" style="display:none"></label></div></div>
+  <div class="form-grid" style="margin:10px 0"><div><label>Szukaj</label><input id="ql-search" placeholder="Nazwa lub ID"></div><div><label>Trudność</label><select id="ql-diff"><option value="">Wszystkie</option><option value="easy">Łatwe</option><option value="medium">Średnie</option><option value="hard">Trudne</option><option value="optional">Opcjonalne</option></select></div><div><label>Kategoria</label><input id="ql-cat" placeholder="Kategoria"></div><div><label>Status</label><select id="ql-status"><option value="">Wszystkie</option><option value="active">Aktywne</option><option value="inactive">Wyłączone</option></select></div></div>
+  <div id="ql-table"></div></div>`;
+  const renderTable=()=>{const s=document.getElementById("ql-search").value.toLowerCase(),d=document.getElementById("ql-diff").value,c=document.getElementById("ql-cat").value.toLowerCase(),st=document.getElementById("ql-status").value;
+    const rows=defs.filter(x=>(!s||x.name.toLowerCase().includes(s)||x.id.toLowerCase().includes(s))&&(!d||x.difficulty===d)&&(!c||(x.category||"").toLowerCase().includes(c))&&(!st||(st==="active"?x.active:!x.active)));
+    document.getElementById("ql-table").innerHTML=table(["Ikona","Nazwa","ID","Trudność","Kategoria","Waga","Cele","Nagrody","Wersja","Ukończenia","Status","Akcje"],rows.map(x=>[esc(x.icon||"📜"),esc(x.name),`<code>${esc(x.id)}</code>`,difficultyLabel(x.difficulty),esc(x.category),esc(x.weight),(x.objectives||[]).length,esc((x.rewards||[]).map(r=>`${r.type}:${r.amount??r.item??""}`).join(", ")),"v"+esc(x.version),stats[x.id]?`${stats[x.id].completed}/${stats[x.id].assigned}`:"0/0",x.active?"aktywna":"wyłączona",`<div class="row"><button class="btn sec" data-edit-quest="${esc(x.id)}">Edytuj</button><button class="btn sec" data-dup-quest="${esc(x.id)}">Duplikuj</button><button class="btn sec" data-toggle-quest="${esc(x.id)}">${x.active?"Wyłącz":"Włącz"}</button><button class="btn danger" data-arch-quest="${esc(x.id)}">Archiwizuj</button></div>`]));
+    document.querySelectorAll("[data-edit-quest]").forEach(b=>b.onclick=()=>{const def=data.quests.definitions.find(x=>x.id===b.dataset.editQuest);loadQuestIntoBuilder(def);active="questBuilder";renderNav();render()});
+    document.querySelectorAll("[data-dup-quest]").forEach(b=>b.onclick=async()=>{const newId=prompt("Nowe ID zadania:");if(!newId)return;try{await api(`/api/v1/guilds/${guildId}/progression/quests/definitions/${encodeURIComponent(b.dataset.dupQuest)}/duplicate`,jsonReq("POST",{newId}));flash("Zadanie zduplikowane.")}catch(e){flash("Błąd: "+e.message)}});
+    document.querySelectorAll("[data-toggle-quest]").forEach(b=>b.onclick=async()=>{const def=data.quests.definitions.find(x=>x.id===b.dataset.toggleQuest);try{await api(`/api/v1/guilds/${guildId}/progression/quests/definitions`,jsonReq("POST",{definition:{...def,active:!def.active}}));flash("Zmieniono status zadania.")}catch(e){flash("Błąd: "+e.message)}});
+    document.querySelectorAll("[data-arch-quest]").forEach(b=>b.onclick=async()=>{if(!confirm("Zarchiwizować zadanie (wyłączyć z puli)?"))return;try{await api(`/api/v1/guilds/${guildId}/progression/quests/definitions/${encodeURIComponent(b.dataset.archQuest)}/archive`,jsonReq("POST",{}));flash("Zadanie zarchiwizowane.")}catch(e){flash("Błąd: "+e.message)}});
+  };
+  renderTable();
+  ["ql-search","ql-diff","ql-cat","ql-status"].forEach(id=>document.getElementById(id).oninput=renderTable);
+  document.getElementById("ql-new").onclick=()=>{loadQuestIntoBuilder(null);active="questBuilder";renderNav();render()};
+  document.getElementById("ql-export").onclick=()=>{const blob=new Blob([JSON.stringify(defs,null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="quest-definitions.json";a.click();URL.revokeObjectURL(a.href)};
+  document.getElementById("ql-import").onchange=async ev=>{const f=ev.target.files[0];if(!f)return;try{const parsed=JSON.parse(await f.text());const list=Array.isArray(parsed)?parsed:[parsed];for(const def of list){await api(`/api/v1/guilds/${guildId}/progression/quests/definitions`,jsonReq("POST",{definition:def}))}flash(`Zaimportowano ${list.length} zadań.`)}catch(e){flash("Błąd importu: "+e.message)}};
+}
+
+// ---------------------------------------------------------------- quest builder
+let builder={def:{id:"",name:"",description:"",icon:"📜",category:"general",difficulty:"easy",periodType:"DAILY",logic:"ALL",weight:1,objectives:[],rewards:[],requirements:{minLevel:0},requiredModules:[],allowedChannels:[],excludedChannels:[],allowedRoles:[],excludedRoles:[],maxCompletions:1,rerollable:true,active:false,optional:false,startsAt:0,endsAt:0,version:1},simEvents:'[{"type":"MESSAGE_COUNT","amount":10}]',simResult:null};
+function loadQuestIntoBuilder(def){builder.def=def?JSON.parse(JSON.stringify(def)):{id:"",name:"",description:"",icon:"📜",category:"general",difficulty:"easy",periodType:"DAILY",logic:"ALL",weight:1,objectives:[],rewards:[],requirements:{minLevel:0},requiredModules:[],allowedChannels:[],excludedChannels:[],allowedRoles:[],excludedRoles:[],maxCompletions:1,rerollable:true,active:false,optional:false,startsAt:0,endsAt:0,version:1};builder.simResult=null;}
+function builderProgressPreview(){const d=builder.def;const objs=d.objectives||[];if(!objs.length)return '<div class="muted">Dodaj co najmniej jeden cel.</div>';return objs.map(o=>`<div style="margin-bottom:6px"><div class="row" style="justify-content:space-between"><span><code>${esc(o.type)}</code></span><span>0 / ${esc(o.target)}</span></div><div class="track"><div class="bar" style="width:5%"></div></div></div>`).join("");}
+function rewardPreview(r){return `${r.type}${r.amount!==undefined?" "+r.amount:""}${r.item?" "+r.item:""}${r.quantity?" ×"+r.quantity:""}`}
+function renderQuestBuilder(){
+  const d=builder.def;const reg=objectiveRegistry();
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="panel"><div class="row" style="justify-content:space-between"><b>Wizualny kreator zadań</b><span class="muted">Wersja: ${esc(d.version||1)} • zmiany warunków nie modyfikują już przypisanych instancji</span></div></div>
+  <div class="builder">
+    <div class="panel" style="padding:10px"><b style="font-size:12px">Biblioteka celów</b><div class="muted">Kliknij, aby dodać cel</div>${reg.map(o=>`<div class="obj-item" data-add-obj="${esc(o.id)}"><b>${esc(o.name)}</b><br><span class="muted">${esc(o.id)} • ${esc(o.unit)} • moduł: ${esc(o.module)}</span></div>`).join("")}</div>
+    <div class="panel">
+      <div class="form-grid">
+        <div><label>ID zadania</label><input id="qb-id" value="${esc(d.id)}"></div>
+        <div><label>Nazwa</label><input id="qb-name" value="${esc(d.name)}"></div>
+        <div><label>Ikona</label><input id="qb-icon" value="${esc(d.icon)}"></div>
+        <div><label>Trudność</label><select id="qb-diff">${["easy","medium","hard","optional"].map(x=>`<option value="${x}" ${d.difficulty===x?"selected":""}>${difficultyLabel(x)}</option>`).join("")}</select></div>
+        <div><label>Kategoria</label><input id="qb-cat" value="${esc(d.category)}"></div>
+        <div><label>Waga losowania</label><input id="qb-weight" type="number" min="1" value="${esc(d.weight)}"></div>
+        <div><label>Typ okresu</label><select id="qb-period">${["DAILY","WEEKLY","SEASONAL","EVENT","ONE_TIME"].map(x=>`<option value="${x}" ${d.periodType===x?"selected":""}>${x}</option>`).join("")}</select></div>
+        <div><label>Logika celów</label><select id="qb-logic"><option value="ALL" ${d.logic==="ALL"?"selected":""}>ALL (wszystkie)</option><option value="ANY" ${d.logic==="ANY"?"selected":""}>ANY (którykolwiek)</option></select></div>
+        <div><label>Status</label><select id="qb-active"><option value="false" ${!d.active?"selected":""}>Szkic / wyłączone</option><option value="true" ${d.active?"selected":""}>Opublikowane</option></select></div>
+      </div>
+      <div style="margin-top:10px"><label>Opis</label><textarea id="qb-desc">${esc(d.description)}</textarea></div>
+      <div style="margin-top:12px"><div class="row" style="justify-content:space-between"><b>Warunki</b><button class="btn sec" id="qb-add-obj">+ Dodaj warunek</button></div><div id="qb-objectives" style="margin-top:8px"></div></div>
+      <div style="margin-top:12px"><div class="row" style="justify-content:space-between"><b>Nagrody</b><button class="btn sec" id="qb-add-reward">+ Dodaj nagrodę</button></div><div id="qb-rewards" style="margin-top:8px"></div></div>
+      <div style="margin-top:12px"><b>Dostępność i wymagania</b><div class="form-grid" style="margin-top:8px">
+        <div><label>Wymagany poziom</label><input id="qb-minlevel" type="number" min="0" value="${esc(d.requirements?.minLevel||0)}"></div>
+        <div><label>Wymagane moduły (przecinek)</label><input id="qb-modules" value="${esc((d.requiredModules||[]).join(", "))}"></div>
+        <div><label>Dozwolone role (ID, przecinek)</label><input id="qb-aroles" value="${esc((d.allowedRoles||[]).join(", "))}"></div>
+        <div><label>Wykluczone role (ID, przecinek)</label><input id="qb-eroles" value="${esc((d.excludedRoles||[]).join(", "))}"></div>
+        <div><label>Dozwolone kanały (ID, przecinek)</label><input id="qb-ach" value="${esc((d.allowedChannels||[]).join(", "))}"></div>
+        <div><label>Wykluczone kanały (ID, przecinek)</label><input id="qb-ech" value="${esc((d.excludedChannels||[]).join(", "))}"></div>
+        <div><label>Data rozpoczęcia</label><input id="qb-start" type="datetime-local"></div>
+        <div><label>Data zakończenia</label><input id="qb-end" type="datetime-local"></div>
+        <div><label>Możliwość wymiany</label><select id="qb-reroll"><option value="true" ${d.rerollable?"selected":""}>Tak</option><option value="false" ${!d.rerollable?"selected":""}>Nie</option></select></div>
+        <div><label>Obowiązkowe</label><select id="qb-optional"><option value="false" ${!d.optional?"selected":""}>Obowiązkowe</option><option value="true" ${d.optional?"selected":""}>Opcjonalne</option></select></div>
+      </div></div>
+      <div class="row" style="margin-top:14px"><button class="btn sec" id="qb-save-draft">Zapisz szkic</button><button class="btn ok" id="qb-publish">Opublikuj</button><button class="btn sec" id="qb-duplicate">Duplikuj</button><button class="btn danger" id="qb-cancel">Anuluj</button></div>
+    </div>
+    <div class="panel"><b>Podgląd Discord</b><div class="discord-preview" style="margin-top:10px" id="qb-preview"></div>
+      <div style="margin-top:12px"><b>Symulator</b><div class="muted">Zdarzenia domenowe w formacie JSON — symulacja nie przyznaje prawdziwych nagród.</div><textarea id="qb-sim-events" style="margin-top:6px">${esc(builder.simEvents)}</textarea><div class="row" style="margin-top:8px"><button class="btn sec" id="qb-simulate">Testuj / symuluj</button></div><div id="qb-sim-result" style="margin-top:8px"></div></div>
+    </div>
+  </div>`;
+  const sync=()=>{
+    d.id=document.getElementById("qb-id").value.trim();d.name=document.getElementById("qb-name").value.trim();d.icon=document.getElementById("qb-icon").value.trim()||"📜";d.difficulty=document.getElementById("qb-diff").value;d.category=document.getElementById("qb-cat").value.trim()||"general";d.weight=Number(document.getElementById("qb-weight").value||1);d.periodType=document.getElementById("qb-period").value;d.logic=document.getElementById("qb-logic").value;d.active=document.getElementById("qb-active").value==="true";d.description=document.getElementById("qb-desc").value.trim();
+    d.requirements={...(d.requirements||{}),minLevel:Number(document.getElementById("qb-minlevel").value||0)};
+    const list=id=>document.getElementById(id).value.split(",").map(x=>x.trim()).filter(Boolean);
+    d.requiredModules=list("qb-modules");d.allowedRoles=list("qb-aroles");d.excludedRoles=list("qb-eroles");d.allowedChannels=list("qb-ach");d.excludedChannels=list("qb-ech");d.rerollable=document.getElementById("qb-reroll").value==="true";d.optional=document.getElementById("qb-optional").value==="true";
+    builder.simEvents=document.getElementById("qb-sim-events").value;
+    renderBuilderRows();renderBuilderPreview();
+  };
+  ["qb-id","qb-name","qb-icon","qb-diff","qb-cat","qb-weight","qb-period","qb-logic","qb-active","qb-desc","qb-minlevel","qb-modules","qb-aroles","qb-eroles","qb-ach","qb-ech","qb-reroll","qb-optional"].forEach(id=>{const el=document.getElementById(id);if(el){el.oninput=sync;el.onchange=sync}});
+  document.getElementById("qb-add-obj").onclick=()=>{d.objectives.push({type:"MESSAGE_COUNT",target:10});renderBuilderRows();renderBuilderPreview()};
+  document.getElementById("qb-add-reward").onclick=()=>{d.rewards.push({type:"coins",amount:100});renderBuilderRows();renderBuilderPreview()};
+  content.querySelectorAll("[data-add-obj]").forEach(el=>el.onclick=()=>{const kind=el.dataset.addObj;const obj=reg.find(o=>o.id===kind);d.objectives.push({type:kind,target:kind==="VOICE_DURATION"?15:1});renderBuilderRows();renderBuilderPreview()});
+  document.getElementById("qb-save-draft").onclick=()=>saveBuilder(false);
+  document.getElementById("qb-publish").onclick=()=>saveBuilder(true);
+  document.getElementById("qb-duplicate").onclick=async()=>{try{if(!d.id)throw new Error("Najpierw zapisz zadanie.");const newId=prompt("Nowe ID zadania:");if(!newId)return;await api(`/api/v1/guilds/${guildId}/progression/quests/definitions/${encodeURIComponent(d.id)}/duplicate`,jsonReq("POST",{newId}));flash("Zadanie zduplikowane jako "+newId)}catch(e){flash("Błąd: "+e.message)}};
+  document.getElementById("qb-cancel").onclick=()=>{active="questLibrary";renderNav();render()};
+  document.getElementById("qb-simulate").onclick=async()=>{try{builder.simEvents=document.getElementById("qb-sim-events").value;const events=JSON.parse(builder.simEvents);if(!Array.isArray(events))throw new Error("Zdarzenia muszą być listą JSON.");const r=await api(`/api/v1/guilds/${guildId}/progression/quests/simulate`,jsonReq("POST",{definitionId:d.id,events}));builder.simResult=r;renderSimResult()}catch(e){document.getElementById("qb-sim-result").innerHTML=`<div class="notice">Błąd symulacji: ${esc(e.message)}</div>`}};
+  renderBuilderRows();renderBuilderPreview();renderSimResult();
+}
+function renderBuilderRows(){
+  const d=builder.def;const reg=objectiveRegistry();
+  const oel=document.getElementById("qb-objectives");if(oel){oel.innerHTML=(d.objectives||[]).map((o,i)=>`<div class="objective-row"><select data-oi="${i}" data-of="type">${reg.map(x=>`<option value="${x.id}" ${o.type===x.id?"selected":""}>${x.name} (${x.id})</option>`).join("")}</select><input data-oi="${i}" data-of="target" type="number" step="any" value="${esc(o.target??1)}"><button class="btn danger" data-od="${i}">✕</button></div>`).join("")||'<div class="muted">Brak warunków.</div>';oel.querySelectorAll("[data-of]").forEach(el=>el.oninput=()=>{const i=Number(el.dataset.oi),f=el.dataset.of;d.objectives[i][f]=f==="target"?Number(el.value):el.value;renderBuilderPreview()});oel.querySelectorAll("[data-od]").forEach(b=>b.onclick=()=>{d.objectives.splice(Number(b.dataset.od),1);renderBuilderRows();renderBuilderPreview()})}
+  const rel=document.getElementById("qb-rewards");if(rel){const rewardTypes=["coins","xp","item","rolls","title","badge"];rel.innerHTML=(d.rewards||[]).map((r,i)=>`<div class="reward-row"><select data-ri="${i}" data-rf="type">${rewardTypes.map(x=>`<option value="${x}" ${r.type===x?"selected":""}>${x}</option>`).join("")}</select><input data-ri="${i}" data-rf="amount" type="number" value="${esc(r.amount??0)}" placeholder="Wartość"><input data-ri="${i}" data-rf="item" value="${esc(r.item||"")}" placeholder="ID przedmiotu/nazwa tytułu"><input data-ri="${i}" data-rf="quantity" type="number" min="1" value="${esc(r.quantity??1)}" placeholder="Ilość"><button class="btn danger" data-rd="${i}">✕</button></div>`).join("")||'<div class="muted">Brak nagród.</div>';rel.querySelectorAll("[data-rf]").forEach(el=>el.oninput=()=>{const i=Number(el.dataset.ri),f=el.dataset.rf;d.rewards[i][f]=["amount","quantity"].includes(f)&&f==="amount"?Number(el.value):f==="quantity"?Number(el.value):el.value;renderBuilderPreview()});rel.querySelectorAll("[data-rd]").forEach(b=>b.onclick=()=>{d.rewards.splice(Number(b.dataset.rd),1);renderBuilderRows();renderBuilderPreview()})}
+}
+function renderBuilderPreview(){
+  const d=builder.def;const el=document.getElementById("qb-preview");if(!el)return;
+  el.innerHTML=`<div class="embed-title">${esc(d.icon||"📜")} ${esc(d.name||"Nazwa zadania")}</div><div>${esc(d.description||"Opis zadania pojawi się tutaj.")}</div><div class="row" style="margin:8px 0"><span class="step">${difficultyLabel(d.difficulty)}</span><span class="step">${esc(d.category||"general")}</span><span class="step">${esc(d.periodType||"DAILY")}</span><span class="step">logika: ${esc(d.logic||"ALL")}</span>${d.optional?'<span class="step">opcjonalne</span>':""}</div>${builderProgressPreview()}<div style="margin-top:8px"><b>Nagrody:</b> ${(d.rewards||[]).map(rewardPreview).map(esc).join(", ")||"brak"}</div>`;
+}
+function renderSimResult(){const el=document.getElementById("qb-sim-result");if(!el)return;if(!builder.simResult){el.innerHTML="";return}const r=builder.simResult;el.innerHTML=`<div class="notice"><b>Wynik symulacji:</b> ${r.completed?"✅ ukończone":"⏳ w trakcie"}<div style="margin-top:6px">${(r.progress||[]).map(p=>`<div><code>${esc(p.type)}</code> ${esc(p.current)} / ${esc(p.target)}</div>`).join("")}</div><div style="margin-top:6px">Nagrody: ${esc((r.rewards||[]).map(rewardPreview).join(", ")||"brak")}</div></div>`}
+function collectQuest(activeOverride){
+  const d=builder.def;
+  const parseLocal=id=>{const v=document.getElementById(id)?.value;if(!v)return 0;const t=Date.parse(v);return Number.isNaN(t)?0:Math.floor(t/1000)};
+  const list=id=>document.getElementById(id)?.value.split(",").map(x=>x.trim()).filter(Boolean)||[];
+  const def={...d,id:document.getElementById("qb-id").value.trim(),name:document.getElementById("qb-name").value.trim(),description:document.getElementById("qb-desc").value.trim(),icon:document.getElementById("qb-icon").value.trim()||"📜",category:document.getElementById("qb-cat").value.trim()||"general",difficulty:document.getElementById("qb-diff").value,periodType:document.getElementById("qb-period").value,logic:document.getElementById("qb-logic").value,weight:Number(document.getElementById("qb-weight").value||1),objectives:d.objectives.map(o=>({...o,target:Number(o.target)})),rewards:d.rewards.map(r=>({...r,amount:Number(r.amount||0),quantity:Number(r.quantity||1)})),requirements:{...(d.requirements||{}),minLevel:Number(document.getElementById("qb-minlevel").value||0)},requiredModules:list("qb-modules"),allowedChannels:list("qb-ach"),excludedChannels:list("qb-ech"),allowedRoles:list("qb-aroles"),excludedRoles:list("qb-eroles"),maxCompletions:d.maxCompletions||1,rerollable:document.getElementById("qb-reroll").value==="true",active:activeOverride!==undefined?activeOverride:document.getElementById("qb-active").value==="true",optional:document.getElementById("qb-optional").value==="true",startsAt:parseLocal("qb-start")||d.startsAt||0,endsAt:parseLocal("qb-end")||d.endsAt||0,version:d.version||1};
+  return def;
+}
+async function saveBuilder(active){
+  try{const def=collectQuest(active);await api(`/api/v1/guilds/${guildId}/progression/quests/definitions`,jsonReq("POST",{definition:def}));builder.def=def;flash(`Zapisano zadanie ${def.id}.`)}catch(e){flash("Błąd: "+e.message)}
+}
+
+// ---------------------------------------------------------------- schedule
+function renderSchedule(){
+  const qs=data.quests?.settings||{};const sched=data.quests?.schedules||[];const next=data.quests?.nextReset;
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="panel"><b>Harmonogram i reset zadań</b><div class="muted">Następny reset: ${next?dt(next):"—"} (${next?`<t:${next}:R>`.replace(/<t:(\d+):R>/,"za "+Math.max(0,Math.round(next-Date.now()/1000))+" s"):"—"})</div>
+  <div class="form-grid" style="margin-top:10px">
+    <div><label>Strefa czasowa</label><input id="qs-tz" value="${esc(qs.timezone||"Europe/Warsaw")}"></div>
+    <div><label>Godzina resetu</label><input id="qs-hour" type="number" min="0" max="23" value="${esc(qs.resetHour??0)}"></div>
+    <div><label>Minuta resetu</label><input id="qs-minute" type="number" min="0" max="59" value="${esc(qs.resetMinute??0)}"></div>
+    <div><label>Tryb przypisywania</label><select id="qs-mode">${[["individual","Indywidualne"],["same_all","Te same dla wszystkich"],["role_group","Grupy ról"],["manual","Ręczny zestaw"]].map(([k,l])=>`<option value="${k}" ${qs.mode===k?"selected":""}>${l}</option>`).join("")}</select></div>
+    <div><label>Łatwe dziennie</label><input id="qs-easy" type="number" min="0" value="${esc(qs.easyCount??2)}"></div>
+    <div><label>Średnie dziennie</label><input id="qs-medium" type="number" min="0" value="${esc(qs.mediumCount??2)}"></div>
+    <div><label>Trudne dziennie</label><input id="qs-hard" type="number" min="0" value="${esc(qs.hardCount??1)}"></div>
+    <div><label>Okno odbioru nagród (godziny po okresie)</label><input id="qs-claim" type="number" min="1" value="${esc(qs.claimWindowHours??24)}"></div>
+    <div><label>Darmowe wymiany dziennie</label><input id="qs-reroll" type="number" min="0" value="${esc(qs.freeRerollsPerDay??1)}"></div>
+    <div><label>Moduł zadań włączony</label><select id="qs-enabled"><option value="true" ${qs.enabled?"selected":""}>Tak</option><option value="false" ${!qs.enabled?"selected":""}>Nie</option></select></div>
+    <div style="grid-column:1/-1"><label>Bonus za komplet (JSON nagród)</label><textarea id="qs-bonus">${esc(JSON.stringify(qs.completionBonus||[]))}</textarea></div>
+    <div style="grid-column:1/-1"><label>Kamienie milowe serii (JSON: [[dni,[nagrody]],...])</label><textarea id="qs-milestones">${esc(JSON.stringify(qs.streakMilestones||[]))}</textarea></div>
+  </div><div class="row" style="margin-top:12px"><button class="btn" id="qs-save">Zapisz ustawienia zadań</button></div></div>
+  <div class="panel"><b>Zaplanowane zestawy dzienne</b><div class="form-grid" style="margin-top:8px"><div><label>Dzień</label><input id="qs-day" type="date"></div><div><label>Tryb</label><select id="qs-day-mode"><option value="manual">Ręczny zestaw</option><option value="same_all">Te same dla wszystkich</option><option value="individual">Indywidualne</option><option value="role_group">Grupy ról</option></select></div><div style="grid-column:span 2"><label>ID zadań (przecinek)</label><input id="qs-day-set" placeholder="q_chat_15, q_voice_15"></div></div><div class="row" style="margin-top:8px"><button class="btn sec" id="qs-day-save">Zapisz dzień</button></div>
+  <div style="margin-top:10px">${table(["Dzień","Tryb","Zestaw","Akcje"],sched.map(x=>[esc(x.dayKey),esc(x.mode),(x.set||[]).map(v=>`<code>${esc(v)}</code>`).join(" "),`<button class="btn danger" data-del-schedule="${esc(x.dayKey)}">Usuń</button>`]))}</div></div>`;
+  document.getElementById("qs-save").onclick=async()=>{try{const settings={...qs,enabled:document.getElementById("qs-enabled").value==="true",timezone:document.getElementById("qs-tz").value.trim(),resetHour:Number(document.getElementById("qs-hour").value),resetMinute:Number(document.getElementById("qs-minute").value),mode:document.getElementById("qs-mode").value,easyCount:Number(document.getElementById("qs-easy").value),mediumCount:Number(document.getElementById("qs-medium").value),hardCount:Number(document.getElementById("qs-hard").value),claimWindowHours:Number(document.getElementById("qs-claim").value),freeRerollsPerDay:Number(document.getElementById("qs-reroll").value),completionBonus:JSON.parse(document.getElementById("qs-bonus").value),streakMilestones:JSON.parse(document.getElementById("qs-milestones").value)};await api(`/api/v1/guilds/${guildId}/progression/quests/settings`,jsonReq("PATCH",{settings}));flash("Zapisano ustawienia zadań.")}catch(e){flash("Błąd: "+e.message)}};
+  document.getElementById("qs-day-save").onclick=async()=>{try{const dayKey=document.getElementById("qs-day").value;if(!dayKey)throw new Error("Wybierz dzień.");await api(`/api/v1/guilds/${guildId}/progression/quests/schedule`,jsonReq("POST",{dayKey,mode:document.getElementById("qs-day-mode").value,set:document.getElementById("qs-day-set").value.split(",").map(x=>x.trim()).filter(Boolean)}));flash("Zapisano harmonogram dnia.")}catch(e){flash("Błąd: "+e.message)}};
+  document.querySelectorAll("[data-del-schedule]").forEach(b=>b.onclick=async()=>{try{await api(`/api/v1/guilds/${guildId}/progression/quests/schedule`,jsonReq("POST",{dayKey:b.dataset.delSchedule,delete:true}));flash("Usunięto harmonogram dnia.")}catch(e){flash("Błąd: "+e.message)}});
+}
+
+// ---------------------------------------------------------------- reward editor
+let bundleRewards=[{type:"coins",amount:100}];
+function renderRewards(){
+  const bundles=data.bundles||[];const defs=data.quests?.definitions||[];
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="grid2"><div class="panel"><b>Zapisane zestawy nagród</b>${table(["ID","Nazwa","Nagrody","Akcje"],bundles.map(b=>[`<code>${esc(b.id)}</code>`,esc(b.name),(b.rewards||[]).map(rewardPreview).map(esc).join(", "),`<div class="row"><button class="btn sec" data-edit-bundle="${esc(b.id)}">Wczytaj</button><button class="btn danger" data-del-bundle="${esc(b.id)}">Usuń</button></div>`]))}
+  <div class="muted" style="margin-top:8px">Zestawy nagród mogą być używane w zadaniach, osiągnięciach i przyszłych modułach przez RewardService/<code>grant_reward_bundle</code>.</div></div>
+  <div class="panel"><b>Edytor zestawu nagród</b><div class="form-grid" style="margin-top:8px"><div><label>ID zestawu</label><input id="bundle-id" placeholder="np. daily_pack"></div><div><label>Nazwa</label><input id="bundle-name" placeholder="Pakiet dzienny"></div></div><div class="row" style="margin-top:10px;justify-content:space-between"><b>Nagrody</b><button class="btn sec" id="bundle-add">+ Dodaj nagrodę</button></div><div id="bundle-rows" style="margin-top:8px"></div><div class="row" style="margin-top:12px"><button class="btn ok" id="bundle-save">Zapisz zestaw</button></div></div></div>
+  <div class="panel"><b>Przykład użycia w zadaniach (JSON nagród)</b><textarea readonly>${esc(JSON.stringify({bundle:"daily_pack",rewards:[{type:"coins",amount:250},{type:"xp",amount:100},{type:"item",item:"roll_ticket",quantity:1}]},null,2))}</textarea><div class="muted">Aby użyć zestawu w zadaniu, wpisz w nagrodach typu <code>bundle</code> pole <code>id</code> lub skopiuj nagrody do definicji zadania. Edytor zapisuje zestawy w tabeli <code>reward_bundles</code>.</div></div>`;
+  const renderRows=()=>{const el=document.getElementById("bundle-rows");const types=["coins","xp","item","rolls","title","badge"];el.innerHTML=bundleRewards.map((r,i)=>`<div class="reward-row"><select data-bi="${i}" data-bf="type">${types.map(x=>`<option value="${x}" ${r.type===x?"selected":""}>${x}</option>`).join("")}</select><input data-bi="${i}" data-bf="amount" type="number" value="${esc(r.amount??0)}" placeholder="Wartość"><input data-bi="${i}" data-bf="item" value="${esc(r.item||"")}" placeholder="ID przedmiotu/nazwa"><input data-bi="${i}" data-bf="quantity" type="number" min="1" value="${esc(r.quantity??1)}" placeholder="Ilość"><button class="btn danger" data-brm="${i}">✕</button></div>`).join("");el.querySelectorAll("[data-bf]").forEach(inp=>inp.oninput=()=>{const i=Number(inp.dataset.bi),f=inp.dataset.bf;bundleRewards[i][f]=f==="amount"||f==="quantity"?Number(inp.value):inp.value});el.querySelectorAll("[data-brm]").forEach(b=>b.onclick=()=>{bundleRewards.splice(Number(b.dataset.brm),1);renderRows()})};
+  renderRows();
+  document.getElementById("bundle-add").onclick=()=>{bundleRewards.push({type:"coins",amount:50});renderRows()};
+  document.getElementById("bundle-save").onclick=async()=>{try{await api(`/api/v1/guilds/${guildId}/progression/bundles`,jsonReq("POST",{id:document.getElementById("bundle-id").value.trim(),name:document.getElementById("bundle-name").value.trim(),rewards:bundleRewards}));flash("Zapisano zestaw nagród.")}catch(e){flash("Błąd: "+e.message)}};
+  document.querySelectorAll("[data-edit-bundle]").forEach(b=>b.onclick=()=>{const x=bundles.find(v=>v.id===b.dataset.editBundle);document.getElementById("bundle-id").value=x.id;document.getElementById("bundle-name").value=x.name;bundleRewards=JSON.parse(JSON.stringify(x.rewards||[]));renderRows()});
+  document.querySelectorAll("[data-del-bundle]").forEach(b=>b.onclick=async()=>{if(!confirm("Usunąć zestaw nagród?"))return;try{await api(`/api/v1/guilds/${guildId}/progression/bundles/${encodeURIComponent(b.dataset.delBundle)}`,{method:"DELETE"});flash("Usunięto zestaw nagród.")}catch(e){flash("Błąd: "+e.message)}});
+}
+
+// ---------------------------------------------------------------- user management
+function renderUsers(){
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="panel"><b>Wyszukaj użytkownika</b><div class="row" style="margin-top:8px"><input id="user-search" placeholder="ID użytkownika Discord" value="${esc(selectedUser)}" style="max-width:280px"><button class="btn" id="user-load">Wczytaj</button></div></div>
+  <div id="user-content">${userData?renderUserData():'<div class="panel muted">Podaj ID użytkownika, aby zobaczyć ekwipunek, efekty, zadania, rezerwacje i historię.</div>'}</div>`;
+  document.getElementById("user-load").onclick=()=>loadUser(document.getElementById("user-search").value.trim());
+  if(userData)bindUserActions();
+}
+function renderUserData(){
+  const u=userData;const inv=u.inventory||[],ef=u.effects||[],asg=u.assignments||[],hist=u.history||[],res=u.reservations||[],tx=u.transactions||[],notifs=u.notifications||[],prefs=u.preferences||{};
+  const pct=a=>{const obj=a.objectives||[],prog=a.progress||{};const t=obj.reduce((s,o)=>s+Number(o.target||0),0)||1;const c=obj.reduce((s,o,i)=>s+Math.min(Number(o.target||0),Number(prog[`${i}:${o.type}`]||0)),0);return Math.round(c/t*100)+"%"};
+  return `<div class="grid">${[["Przedmioty",inv.length],["Aktywne efekty",ef.length],["Rezerwacje",res.length],["Zadania dziś",asg.length],["Seria",u.streak?.current||0],["Najdłuższa seria",u.streak?.longest||0],["Wymiany darmowe",u.rerolls?.freeLeft??0],["Bilety wymiany",u.rerolls?.extraTickets??0]].map(([l,v])=>`<div class="panel stat"><span class="muted">${l}</span><b>${esc(v)}</b></div>`).join("")}</div>
+  <div class="grid2">
+    <div class="panel"><b>Ekwipunek użytkownika</b>${table(["Przedmiot","Ilość","Zarezerwowane","Dostępne","Rzadkość"],inv.map(i=>[`${esc(i.emoji)} ${esc(i.name)} <code>${esc(i.id)}</code>`,esc(i.quantity),esc(i.reserved),esc(i.available),rarityLabel(i.rarity)]))}</div>
+    <div class="panel"><b>Aktywne efekty</b>${table(["Efekt","Wartość","Źródło","Start","Wygasa","Akcje"],ef.map(e=>{const [id,type,val,src,start,exp]=e;return [esc(effectLabels[type]||type),esc(val),esc(src),dt(start),exp?dt(exp):"bezterminowo",`<button class="btn danger" data-user-cancel-effect="${esc(id)}">Anuluj</button>`]}))}</div>
+    <div class="panel"><b>Rezerwacje przedmiotów</b>${table(["Przedmiot","Ilość","Rodzaj","Ref","Status","Wygasa"],res.map(r=>[`<code>${esc(r.definitionId)}</code>`,esc(r.quantity),esc(r.kind),`<code>${esc(r.refId)}</code>`,esc(r.status),dt(r.expiresAt)]))}</div>
+    <div class="panel"><b>Historia operacji na przedmiotach</b>${table(["Czas","Przedmiot","Zmiana","Typ","Powód"],tx.map(t=>[dt(t.createdAt),`<code>${esc(t.definitionId)}</code>`,esc(t.amount),esc(t.kind),esc(t.reason)]))}</div>
+  </div>
+  <div class="panel"><b>Aktualne zadania i postęp</b>${table(["Zadanie","Trudność","Status","Postęp","Nagrody","Akcje"],asg.map(a=>[`${esc(a.icon)} ${esc(a.name)} <code>${esc(a.definitionId)}</code>`,difficultyLabel(a.difficulty),esc(a.status),pct(a),(a.rewards||[]).map(rewardPreview).map(esc).join(", "),`<div class="row"><button class="btn sec" data-u-complete="${esc(a.id)}">Ukończ</button><button class="btn sec" data-u-reset="${esc(a.id)}">Resetuj</button><button class="btn danger" data-u-cancel="${esc(a.id)}">Anuluj</button></div>`]))}</div>
+  <div class="panel"><b>Historia zadań</b>${table(["Okres","Zadanie","Status","Odebrano","Postęp"],hist.map(a=>[esc(a.periodKey),esc(a.name),esc(a.status),a.claimedAt?dt(a.claimedAt):"—",esc(pct(a))]))}</div>
+  <div class="panel"><b>Zdarzenia domenowe (ostatnie)</b>${table(["Czas","Typ","Wartość","Event ID"],(u.events||[]).map(e=>[dt(e.createdAt),esc(e.eventType),esc(e.amount),`<code>${esc(e.eventId)}</code>`]))}</div>
+  <div class="grid2">
+    <div class="panel"><b>Przyznaj / odbierz przedmiot</b><div class="form-grid" style="margin-top:8px"><div><label>ID przedmiotu</label><input id="um-item" placeholder="xp_booster"></div><div><label>Ilość</label><input id="um-qty" type="number" min="1" value="1"></div><div><label>Powód</label><input id="um-reason" placeholder="Wymagany powód"></div></div><div class="row" style="margin-top:8px"><button class="btn ok" id="um-grant">Przyznaj</button><button class="btn danger" id="um-remove">Odbierz</button></div></div>
+    <div class="panel"><b>Zadania administracyjnie</b><div class="form-grid" style="margin-top:8px"><div><label>ID definicji (przypisanie)</label><input id="um-def" placeholder="q_chat_15"></div><div><label>ID przypisania</label><input id="um-assignment" placeholder="ID zadania użytkownika"></div><div><label>Postęp JSON</label><input id="um-progress" placeholder='{"0:MESSAGE_COUNT":5}'></div><div><label>Powód</label><input id="um-treason" placeholder="Wymagany powód"></div></div><div class="row" style="margin-top:8px"><button class="btn" id="um-assign">Przypisz zadanie</button><button class="btn sec" id="um-setprogress">Zmień postęp</button><button class="btn sec" id="um-reroll">Przyznaj wymianę</button></div><div class="muted" style="margin-top:6px">Ukończ / resetuj / anuluj wybierasz przy konkretnym zadaniu powyżej. Każda akcja wymaga powodu.</div></div>
+  </div>
+  <div class="panel"><b>Powiadomienia i preferencje</b><div class="row" style="margin:8px 0"><label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="pref-dm" ${prefs.dmEnabled?"checked":""} style="width:auto"> DM</label><label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="pref-wl" ${prefs.watchlistEnabled?"checked":""} style="width:auto"> Obserwowane</label><label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="pref-pa" ${prefs.priceAlerts?"checked":""} style="width:auto"> Alerty cenowe</label><button class="btn sec" id="pref-save">Zapisz preferencje</button></div>${table(["Czas","Typ","Tytuł","Treść","Przeczytane"],notifs.map(n=>[dt(n.createdAt),esc(n.kind),esc(n.title),esc(n.body),n.readAt?"tak":"nie"]))}</div>`;
+}
+async function loadUser(id){if(!id)return;selectedUser=id;try{userData=await api(`/api/v1/guilds/${guildId}/progression/users/${encodeURIComponent(id)}`);statusEl.textContent=`Załadowano profil użytkownika ${id}.`;render()}catch(e){statusEl.textContent="Błąd: "+e.message}}
+function bindUserActions(){
+  const uid=userData.userId;
+  const act=async(path,body,okMsg)=>{try{const r=await api(`/api/v1/guilds/${guildId}/progression/quests/users/${encodeURIComponent(uid)}/${path}`,jsonReq("POST",body));flash(r.message||okMsg||"Wykonano.")}catch(e){flash("Błąd: "+e.message)}};
+  const post=async(path,body,okMsg)=>{try{await api(`/api/v1/guilds/${guildId}/progression/${path}`,jsonReq("POST",body));flash(okMsg||"Wykonano.")}catch(e){flash("Błąd: "+e.message)}};
+  document.getElementById("um-grant").onclick=()=>post("inventory/grant",{userId:uid,itemId:document.getElementById("um-item").value.trim(),quantity:Number(document.getElementById("um-qty").value),reason:document.getElementById("um-reason").value.trim()},"Przyznano przedmiot.");
+  document.getElementById("um-remove").onclick=()=>post("inventory/remove",{userId:uid,itemId:document.getElementById("um-item").value.trim(),quantity:Number(document.getElementById("um-qty").value),reason:document.getElementById("um-reason").value.trim()},"Odebrano przedmiot.");
+  document.getElementById("um-assign").onclick=()=>act("assign",{definitionId:document.getElementById("um-def").value.trim(),reason:document.getElementById("um-treason").value.trim()},"Przypisano zadanie.");
+  document.getElementById("um-setprogress").onclick=()=>{let progress={};try{progress=JSON.parse(document.getElementById("um-progress").value||"{}")}catch(e){flash("Błąd JSON: "+e.message);return}act("progress",{assignmentId:document.getElementById("um-assignment").value.trim(),progress,reason:document.getElementById("um-treason").value.trim()},"Zapisano postęp.")};
+  document.getElementById("um-reroll").onclick=()=>act("reroll",{reason:document.getElementById("um-treason").value.trim()},"Przyznano wymianę.");
+  document.getElementById("pref-save").onclick=async()=>{try{await api(`/api/v1/guilds/${guildId}/progression/preferences`,jsonReq("PATCH",{userId:uid,preferences:{dmEnabled:document.getElementById("pref-dm").checked,watchlistEnabled:document.getElementById("pref-wl").checked,priceAlerts:document.getElementById("pref-pa").checked}}));flash("Zapisano preferencje powiadomień.")}catch(e){flash("Błąd: "+e.message)}};
+  content.querySelectorAll("[data-user-cancel-effect]").forEach(b=>b.onclick=()=>{const reason=prompt("Powód anulowania efektu:");if(!reason)return;post("inventory/effects/cancel",{userId:uid,effectId:b.dataset.userCancelEffect,reason},"Anulowano efekt.")});
+  content.querySelectorAll("[data-u-complete]").forEach(b=>b.onclick=()=>{const reason=prompt("Powód ukończenia zadania:");if(!reason)return;act("complete",{assignmentId:b.dataset.uComplete,reason},"Oznaczono zadanie jako ukończone.")});
+  content.querySelectorAll("[data-u-reset]").forEach(b=>b.onclick=()=>{const reason=prompt("Powód resetu zadania:");if(!reason)return;act("reset",{assignmentId:b.dataset.uReset,reason},"Zresetowano postęp zadania.")});
+  content.querySelectorAll("[data-u-cancel]").forEach(b=>b.onclick=()=>{const reason=prompt("Powód anulowania przypisania:");if(!reason)return;act("cancel",{assignmentId:b.dataset.uCancel,reason},"Anulowano przypisanie zadania.")});
+}
+
+// ---------------------------------------------------------------- config & audit
+function renderConfig(){
+  const es=data.effectSettings||{},as=data.auctions?.settings||{},qs=data.quests?.settings||{};
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}
+  <div class="panel"><b>Konfiguracja modułów</b><div class="muted">Wszystkie ustawienia są edytowalne w wyspecjalizowanych zakładkach i zapisywane przez działające endpointy API. Poniżej podsumowanie aktualnie obowiązujących wartości.</div>
+  <div class="grid2" style="margin-top:10px"><div class="panel"><b>Auction House</b><div class="muted">Moduł: ${as.enabled?"włączony":"wyłączony"} • prowizja ${as.feePercent}% • min. przebicie ${as.minIncrementPercent}% / ${as.minIncrementFlat} monet • anti-sniping ${as.antiSniping?"wł.":"wył."} • auto-licytacja ${as.autoBidEnabled?"wł.":"wył."}</div><div class="row" style="margin-top:8px"><button class="btn sec" onclick="active='auctionConfig';renderNav();render()">Otwórz konfigurację aukcji</button></div></div>
+  <div class="panel"><b>Active Effects</b><div class="muted">Tryb łączenia: ${esc(es.mergeMode||"extend")} • maks. bonus: ${esc(es.maxBonus??5)} • maks. czas: ${esc(Math.round((es.maxDurationSeconds||86400)/60))} min</div><div class="row" style="margin-top:8px"><button class="btn sec" onclick="active='effects';renderNav();render()">Otwórz zasady efektów</button></div></div>
+  <div class="panel"><b>Quest Engine</b><div class="muted">Strefa: ${esc(qs.timezone||"Europe/Warsaw")} • reset ${String(qs.resetHour??0).padStart(2,"0")}:${String(qs.resetMinute??0).padStart(2,"0")} • tryb: ${esc(qs.mode||"individual")} • zadania: ${esc(qs.easyCount??2)} łatwe / ${esc(qs.mediumCount??2)} średnie / ${esc(qs.hardCount??1)} trudne • okno odbioru ${esc(qs.claimWindowHours??24)} h</div><div class="row" style="margin-top:8px"><button class="btn sec" onclick="active='schedule';renderNav();render()">Otwórz harmonogram zadań</button></div></div>
+  <div class="panel"><b>Ekwipunek</b><div class="muted">Definicje: ${(data.inventory?.definitions||[]).length} • aktywne efekty: ${(data.inventory?.stats?.activeEffects||0)} • przedmioty w obiegu: ${(data.inventory?.stats?.itemsInCirculation||0)}</div><div class="row" style="margin-top:8px"><button class="btn sec" onclick="active='items';renderNav();render();loadItemDefinitions()">Otwórz edytor przedmiotów</button></div></div></div></div>
+  <div class="panel"><b>Ostatnie ustawienia w progression_settings</b><textarea readonly>${esc(JSON.stringify(data.settings||{},null,2))}</textarea></div>`;
+}
+function renderAudit(){
+  const rows=data.audit||[];
+  content.innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:""}<div class="panel"><b>Audit Logs</b>${table(["Data","Wykonawca","Akcja","Cel","Powód","Szczegóły"],rows.map(a=>[dt(a.createdAt),`<@${esc(a.actorId)}>`,esc(a.action),`<code>${esc(a.target)}</code>`,esc(a.reason),esc(a.detail)]))}</div>`;
+}
+
+function render(){
+  if(!data)return;
+  const map={inventory:renderInventory,items:renderItems,effects:renderEffects,auctions:renderAuctions,auctionHistory:renderAuctionHistory,auctionConfig:renderAuctionConfig,quests:renderQuests,questLibrary:renderQuestLibrary,questBuilder:renderQuestBuilder,schedule:renderSchedule,rewards:renderRewards,users:renderUsers,config:renderConfig,audit:renderAudit};
+  (map[active]||renderInventory)();
+}
+load().catch(e=>{statusEl.textContent="Błąd: "+e.message});
+</script>
+</body></html>

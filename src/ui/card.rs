@@ -489,6 +489,39 @@ pub fn render_collection_card(
     owner_avatar: Option<&RgbaImage>,
     image: Option<&Arc<RgbaImage>>,
 ) -> Vec<u8> {
+    render_collection_card_framed(
+        name,
+        native_name,
+        series,
+        rarity,
+        stars,
+        favourites,
+        value,
+        character_id,
+        status,
+        owner_name,
+        owner_avatar,
+        image,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_collection_card_framed(
+    name: &str,
+    native_name: &str,
+    series: &str,
+    rarity: &str,
+    stars: u8,
+    favourites: u64,
+    value: i64,
+    character_id: u64,
+    status: &str,
+    owner_name: Option<&str>,
+    owner_avatar: Option<&RgbaImage>,
+    image: Option<&Arc<RgbaImage>>,
+    frame: Option<[u8; 3]>,
+) -> Vec<u8> {
     const W: u32 = 1000;
     const H: u32 = 600;
     const PORTRAIT_X: i32 = 44;
@@ -516,6 +549,19 @@ pub fn render_collection_card(
         0x16141D,
         rgba(accent_hex, 115),
     );
+    if let Some([r, g, b]) = frame {
+        let frame_color = Rgba([r, g, b, 255]);
+        for y in 0..H as i32 {
+            for x in 0..W as i32 {
+                if rounded_contains(x, y, W as i32, H as i32, 22)
+                    && !rounded_contains(x + 7, y + 7, W as i32 - 14, H as i32 - 14, 16)
+                    && let Some(pixel) = img.get_pixel_mut_checked(x as u32, y as u32)
+                {
+                    *pixel = frame_color;
+                }
+            }
+        }
+    }
     draw_paw(&mut img, 930.0, 528.0, 44.0);
     draw_paw(&mut img, 966.0, 92.0, 28.0);
 

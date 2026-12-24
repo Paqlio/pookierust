@@ -248,11 +248,23 @@ async fn user_display(ctx: &Context, guild_id: Option<u64>, user_id: &str) -> (S
     (format!("<@{user_id}>"), String::new())
 }
 
+fn profile_frame_color(guild: &str, user: &str) -> Option<[u8; 3]> {
+    crate::storage::progression::active_effects(guild, user)
+        .into_iter()
+        .find(|(_, t, _, _, _, _)| t == "PROFILE_FRAME")
+        .map(|(_, _, _value, source, _, _)| match source.as_str() {
+            s if s.contains("Złota") || s.contains("Golden") => [245, 158, 11],
+            s if s.contains("Błękitna") || s.contains("Blue") => [59, 130, 246],
+            _ => [236, 72, 153],
+        })
+}
+
 async fn render_card_png(
     ch: &CharacterRow,
     status: &str,
     owner_name: Option<String>,
     owner_avatar_url: Option<String>,
+    frame: Option<[u8; 3]>,
 ) -> Option<Vec<u8>> {
     let image = crate::utils::images::load(&ch.image).await;
     let owner_avatar = match owner_avatar_url {
@@ -269,7 +281,7 @@ async fn render_card_png(
     let character_id = ch.character_id.max(0) as u64;
     let status = status.to_string();
     crate::utils::runtime::render(move || {
-        card::render_collection_card(
+        card::render_collection_card_framed(
             &name,
             &native,
             &series,
@@ -282,6 +294,7 @@ async fn render_card_png(
             owner_name.as_deref(),
             owner_avatar.as_deref(),
             image.as_ref(),
+            frame,
         )
     })
     .await
@@ -324,7 +337,7 @@ async fn build_roll_panel(
     };
     let png = match png {
         Some(png) => Some(png),
-        None => render_card_png(ch, &status_text, owner_name, owner_avatar_url).await,
+        None => render_card_png(ch, &status_text, owner_name, owner_avatar_url, profile_frame_color(&roll.guild_id, &viewer_id.to_string())).await,
     };
 
     let limits = collection::limits_info(&roll.guild_id, &viewer_id.to_string(), settings, now);
@@ -567,7 +580,7 @@ async fn generate_roll(
         None => (None, None),
     };
     let status = if owner.is_some() { "ZAJĘTA" } else { "DOSTĘPNA" };
-    let png = render_card_png(&character, status, owner_info.0, owner_info.1).await;
+    let png = render_card_png(&character, status, owner_info.0, owner_info.1, profile_frame_color(&guild_key, &user_key)).await;
     collection::create_roll(
         collection::CreateRollRequest {
             roll_id: &roll_id,
@@ -585,6 +598,14 @@ async fn generate_roll(
         now,
     )?;
     let _ = collection::evaluate_achievements(&guild_key, &user_key, now);
+    let _ = crate::storage::progression::record_event(
+        &guild_key,
+        &user_key,
+        "ANIME_ROLLS",
+        1.0,
+        &format!("roll:{guild_key}:{user_key}:{roll_id}"),
+        now,
+    );
     let _ = (ctx, draft.expires_at);
     let panel = build_roll_panel(ctx, &draft, &character, user_id, &settings, png).await;
     Ok((draft, character, panel))
@@ -848,8 +869,9 @@ async fn profile_panel(
         }
         None => (None, None),
     };
+    let frame = profile_frame_color(&guild_key, &viewer_key);
     let png = if with_card {
-        render_card_png(&ch, status, owner_info.0.clone(), owner_info.1.clone()).await
+        render_card_png(&ch, status, owner_info.0.clone(), owner_info.1.clone(), frame).await
     } else {
         None
     };
@@ -862,6 +884,10 @@ async fn profile_panel(
             ch.favourites,
             ch.character_id
         ));
+    if let Some([r, g, b]) = frame {
+        panel = panel.color(((r as u32) << 16) | ((g as u32) << 8) | (b as u32));
+        panel = panel.small("Wyposażona ramka profilu jest widoczna na karcie postaci.");
+    }
     if let Some(png) = png {
         panel = panel.gallery_bytes("postac.png", png);
     } else if !ch.image.is_empty() {

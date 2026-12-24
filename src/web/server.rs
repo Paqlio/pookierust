@@ -1017,6 +1017,7 @@ async fn dispatch(
             "commands" => commands_resource(&ctx, &method, &query),
             "collection" => collection_api(&ctx, rest, &method, &body).await,
             "economy" => economy_api(&ctx, &method, &body).await,
+            "progression" => progression_api(&ctx, rest, &method, &query, &body).await,
             "analytics" => analytics(&ctx, &query),
             "member-events" => {
                 if rest.first() == Some(&"export") {
@@ -1802,6 +1803,382 @@ async fn economy_api(ctx: &GuildContext, method: &Method, body: &Bytes) -> Respo
             ok(json!({"ok": true, "settings": settings}))
         }
         _ => method_not_allowed(Some("GET, PATCH")),
+    }
+}
+
+async fn progression_api(
+    ctx: &GuildContext,
+    rest: &[&str],
+    method: &Method,
+    query: &HashMap<String, String>,
+    body: &Bytes,
+) -> Response {
+    if !ctx.has(security::COMMANDS_MANAGE) && !ctx.has(security::SYSTEM_VIEW) {
+        return forbidden();
+    }
+    let guild_id = ctx.guild_id();
+    let actor = ctx.member_id();
+    let now = chrono::Utc::now().timestamp();
+    let payload = || -> Result<Value, Response> {
+        match parse_body_object(body) {
+            Ok(v) => Ok(v),
+            Err(resp) => Err(resp),
+        }
+    };
+    let bad = |err: String| error(StatusCode::BAD_REQUEST, "bad_request", &err);
+    match (method, rest) {
+        (&Method::GET, []) => {
+            let mut data = crate::storage::progression::dashboard_data(&guild_id);
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert("effectSettings".into(), serde_json::to_value(crate::storage::progression::effect_settings(&guild_id)).unwrap_or(json!({})));
+                obj.insert("bundles".into(), serde_json::to_value(crate::storage::progression::reward_bundles(&guild_id)).unwrap_or(json!([])));
+                obj.insert("schedules".into(), serde_json::to_value(crate::storage::progression::quest_schedules(&guild_id)).unwrap_or(json!([])));
+            }
+            ok(data)
+        }
+        (&Method::GET, ["inventory"]) => {
+            let search = query.get("search").map(String::as_str).unwrap_or("");
+            let item_type = query.get("type").map(String::as_str).unwrap_or("");
+            let rarity = query.get("rarity").map(String::as_str).unwrap_or("");
+            let status = query.get("status").map(String::as_str).unwrap_or("");
+            let sort = query.get("sort").map(String::as_str).unwrap_or("rarity");
+            let page = query.get("page").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+            let page_size = query.get("pageSize").and_then(|v| v.parse::<usize>().ok()).unwrap_or(25).clamp(5, 100);
+            let mut defs = crate::storage::progression::definitions(&guild_id, search);
+            defs.retain(|d| (item_type.is_empty() || d.item_type == item_type)
+                && (rarity.is_empty() || d.rarity == rarity)
+                && (status.is_empty() || (status == "active" && d.active) || (status == "archived" && !d.active)));
+            match sort {
+                "name" => defs.sort_by(|a, b| a.name.cmp(&b.name)),
+                "price" => defs.sort_by_key(|d| std::cmp::Reverse(d.base_price)),
+                "type" => defs.sort_by(|a, b| a.item_type.cmp(&b.item_type)),
+                _ => {}
+            }
+            let total = defs.len();
+            let items: Vec<Value> = defs.into_iter().skip(page * page_size).take(page_size).map(|d| json!({
+                "id": d.id, "name": d.name, "description": d.description, "category": d.category, "itemType": d.item_type,
+                "rarity": d.rarity, "image": d.image, "emoji": d.emoji, "maxStack": d.max_stack, "basePrice": d.base_price,
+                "sellable": d.sellable, "tradeable": d.tradeable, "auctionable": d.auctionable, "usable": d.usable,
+                "equippable": d.equippable, "removable": d.removable, "expiresSeconds": d.expires_seconds,
+                "requirements": d.requirements, "effects": d.effects, "metadata": d.metadata, "active": d.active, "version": d.version
+            })).collect();
+            ok(json!({"items": items, "total": total, "page": page, "pageSize": page_size}))
+        }
+        (&Method::POST, ["items"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let def: crate::storage::progression::ItemDefinition = match serde_json::from_value(body) {
+                Ok(d) => d, Err(err) => return bad(format!("Nieprawidłowa definicja przedmiotu: {err}")),
+            };
+            if let Err(err) = crate::storage::progression::validate_definition(&def) { return bad(err); }
+            match crate::storage::progression::save_definition(&guild_id, &def, now) {
+                Ok(saved) => {
+                    crate::storage::economy::audit(&guild_id, &actor, "item_definition_save", &saved.id, "Zapis definicji przedmiotu przez dashboard", &format!("wersja={}", saved.version), now);
+                    ok(json!({"ok": true, "item": saved}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["items", id, "archive"]) => {
+            match crate::storage::progression::archive_definition(&guild_id, id, now) {
+                Ok(()) => {
+                    crate::storage::economy::audit(&guild_id, &actor, "item_definition_archive", id, "Archiwizacja przedmiotu", "", now);
+                    ok(json!({"ok": true}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["items", id, "duplicate"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let new_id = body.get("newId").and_then(Value::as_str).unwrap_or("").trim();
+            if new_id.is_empty() { return bad("Podaj nowe ID przedmiotu.".into()); }
+            match crate::storage::progression::duplicate_definition(&guild_id, id, new_id, now) {
+                Ok(saved) => {
+                    crate::storage::economy::audit(&guild_id, &actor, "item_definition_duplicate", &saved.id, "Duplikacja przedmiotu", &format!("źródło={id}"), now);
+                    ok(json!({"ok": true, "item": saved}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["inventory", "grant"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let user = body.get("userId").and_then(Value::as_str).unwrap_or("").trim();
+            let item = body.get("itemId").and_then(Value::as_str).unwrap_or("").trim();
+            let qty = body.get("quantity").and_then(Value::as_i64).unwrap_or(0);
+            let reason = body.get("reason").and_then(Value::as_str).unwrap_or("").trim();
+            if user.is_empty() || item.is_empty() || qty <= 0 || reason.is_empty() { return bad("Wymagane: userId, itemId, quantity > 0 i powód.".into()); }
+            match crate::storage::progression::admin_grant_item(&guild_id, user, item, qty, &actor, reason, now) {
+                Ok(msg) => ok(json!({"ok": true, "message": msg})), Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["inventory", "remove"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let user = body.get("userId").and_then(Value::as_str).unwrap_or("").trim();
+            let item = body.get("itemId").and_then(Value::as_str).unwrap_or("").trim();
+            let qty = body.get("quantity").and_then(Value::as_i64).unwrap_or(0);
+            let reason = body.get("reason").and_then(Value::as_str).unwrap_or("").trim();
+            if user.is_empty() || item.is_empty() || qty <= 0 || reason.is_empty() { return bad("Wymagane: userId, itemId, quantity > 0 i powód.".into()); }
+            match crate::storage::progression::admin_remove_item(&guild_id, user, item, qty, &actor, reason, now) {
+                Ok(()) => ok(json!({"ok": true})), Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["inventory", "effects", "cancel"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let user = body.get("userId").and_then(Value::as_str).unwrap_or("").trim();
+            let effect = body.get("effectId").and_then(Value::as_str).unwrap_or("").trim();
+            let reason = body.get("reason").and_then(Value::as_str).unwrap_or("").trim();
+            match crate::storage::progression::admin_cancel_effect(&guild_id, user, effect, &actor, reason, now) {
+                Ok(()) => ok(json!({"ok": true})), Err(err) => bad(err),
+            }
+        }
+        (&Method::GET, ["users", user]) => ok(crate::storage::progression::user_progression_data(&guild_id, user)),
+        (&Method::PATCH, ["effects", "settings"]) | (&Method::POST, ["effects", "settings"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let value = body.get("settings").cloned().unwrap_or_else(|| body.clone());
+            let rules: crate::storage::progression::EffectSettings = match serde_json::from_value(value) {
+                Ok(r) => r, Err(err) => return bad(format!("Nieprawidłowe ustawienia efektów: {err}")),
+            };
+            if !["extend", "replace", "max", "reject"].contains(&rules.merge_mode.as_str()) { return bad("Tryb łączenia musi być: extend, replace, max lub reject.".into()); }
+            let mut rules = rules;
+            rules.max_bonus = rules.max_bonus.clamp(0.0, 10.0);
+            rules.max_duration_seconds = rules.max_duration_seconds.clamp(60, 31_536_000);
+            match crate::storage::progression::save_effect_settings(&guild_id, &rules) {
+                Ok(()) => {
+                    crate::storage::economy::audit(&guild_id, &actor, "effect_settings", "effects", "Zmiana zasad łączenia efektów", &rules.merge_mode, now);
+                    ok(json!({"ok": true, "settings": rules}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::GET, ["auctions"]) => {
+            let mut filter = serde_json::Map::new();
+            for key in ["tab", "rarity", "search", "sort", "sourceType", "sellerId", "series"] {
+                if let Some(v) = query.get(key) { filter.insert(key.to_string(), json!(v)); }
+            }
+            for key in ["minPrice", "maxPrice", "endingWithin"] {
+                if let Some(v) = query.get(key).and_then(|v| v.parse::<i64>().ok()) { filter.insert(key.to_string(), json!(v)); }
+            }
+            let user = query.get("userId").map(String::as_str);
+            let items: Vec<Value> = crate::storage::progression::auctions_query(&guild_id, &Value::Object(filter), user).into_iter().filter_map(|a| serde_json::to_value(a).ok()).collect();
+            ok(json!({"items": items, "stats": crate::storage::progression::auction_analytics(&guild_id)}))
+        }
+        (&Method::GET, ["auctions", "history"]) => ok(json!({"items": crate::storage::progression::auction_history(&guild_id)})),
+        (&Method::GET, ["auctions", id]) => ok(crate::storage::progression::auction_details(id)),
+        (&Method::PATCH, ["auctions", "settings"]) | (&Method::POST, ["auctions", "settings"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let value = body.get("settings").cloned().unwrap_or_else(|| body.clone());
+            let mut settings: crate::storage::progression::AuctionSettings = match serde_json::from_value(value) {
+                Ok(s) => s, Err(err) => return bad(format!("Nieprawidłowe ustawienia aukcji: {err}")),
+            };
+            settings.max_active_per_user = settings.max_active_per_user.clamp(1, 50);
+            settings.min_duration_minutes = settings.min_duration_minutes.clamp(1, 43_200);
+            settings.max_duration_minutes = settings.max_duration_minutes.clamp(settings.min_duration_minutes, 43_200);
+            settings.fee_percent = settings.fee_percent.clamp(0.0, 50.0);
+            settings.min_increment_percent = settings.min_increment_percent.clamp(0.0, 100.0);
+            settings.min_increment_flat = settings.min_increment_flat.clamp(0, 1_000_000_000);
+            settings.listing_fee = settings.listing_fee.clamp(0, 1_000_000_000);
+            settings.min_price = settings.min_price.max(1);
+            settings.max_price = settings.max_price.max(settings.min_price);
+            settings.anti_sniping_seconds = settings.anti_sniping_seconds.clamp(0, 3600);
+            settings.anti_sniping_extend_seconds = settings.anti_sniping_extend_seconds.clamp(0, 86_400);
+            settings.max_extension_seconds = settings.max_extension_seconds.clamp(0, 604_800);
+            settings.history_retention_days = settings.history_retention_days.clamp(0, 3650);
+            match crate::storage::progression::save_auction_settings(&guild_id, &settings) {
+                Ok(()) => {
+                    crate::storage::economy::audit(&guild_id, &actor, "auction_settings", "auctions", "Zmiana konfiguracji aukcji", "", now);
+                    ok(json!({"ok": true, "settings": settings}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["auctions", id, "cancel"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let reason = body.get("reason").and_then(Value::as_str).unwrap_or("").trim();
+            if reason.is_empty() { return bad("Podaj powód anulowania aukcji.".into()); }
+            match crate::storage::progression::cancel_auction(id, &actor, true, reason, now) {
+                Ok(()) => ok(json!({"ok": true})), Err(err) => bad(err),
+            }
+        }
+        (&Method::PATCH, ["quests", "settings"]) | (&Method::POST, ["quests", "settings"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let value = body.get("settings").cloned().unwrap_or_else(|| body.clone());
+            let mut settings: crate::storage::progression::QuestSettings = match serde_json::from_value(value) {
+                Ok(s) => s, Err(err) => return bad(format!("Nieprawidłowe ustawienia zadań: {err}")),
+            };
+            if settings.timezone.parse::<chrono_tz::Tz>().is_err() { return bad("Nieprawidłowa strefa czasowa.".into()); }
+            settings.reset_hour = settings.reset_hour.clamp(0, 23);
+            settings.reset_minute = settings.reset_minute.clamp(0, 59);
+            settings.easy_count = settings.easy_count.clamp(0, 20);
+            settings.medium_count = settings.medium_count.clamp(0, 20);
+            settings.hard_count = settings.hard_count.clamp(0, 20);
+            settings.claim_window_hours = settings.claim_window_hours.clamp(1, 720);
+            settings.free_rerolls_per_day = settings.free_rerolls_per_day.clamp(0, 20);
+            if !["individual", "same_all", "role_group", "manual"].contains(&settings.mode.as_str()) { return bad("Nieprawidłowy tryb przypisywania zadań.".into()); }
+            match crate::storage::progression::save_quest_settings(&guild_id, &settings) {
+                Ok(()) => {
+                    crate::storage::economy::audit(&guild_id, &actor, "quest_settings", "quests", "Zmiana konfiguracji zadań", "", now);
+                    ok(json!({"ok": true, "settings": settings}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::GET, ["quests", "objectives"]) => ok(crate::storage::progression::quest_objective_registry()),
+        (&Method::GET, ["quests", "definitions"]) => ok(json!({"items": crate::storage::progression::quest_definitions(&guild_id)})),
+        (&Method::POST, ["quests", "definitions"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let def = body.get("definition").cloned().unwrap_or_else(|| body.clone());
+            match crate::storage::progression::save_quest_definition(&guild_id, &def, now) {
+                Ok(()) => {
+                    let id = def.get("id").and_then(Value::as_str).unwrap_or("");
+                    crate::storage::economy::audit(&guild_id, &actor, "quest_definition_save", id, "Zapis definicji zadania", &format!("aktywne={}", def.get("active").and_then(Value::as_bool).unwrap_or(true)), now);
+                    ok(json!({"ok": true}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["quests", "definitions", id, "duplicate"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let new_id = body.get("newId").and_then(Value::as_str).unwrap_or("").trim();
+            if new_id.is_empty() { return bad("Podaj nowe ID zadania.".into()); }
+            let Some(mut def) = crate::storage::progression::quest_definitions(&guild_id).into_iter().find(|d| d.get("id").and_then(Value::as_str) == Some(id)) else { return bad("Nie znaleziono zadania.".into()); };
+            def["id"] = json!(new_id);
+            def["name"] = json!(format!("{} (kopia)", def.get("name").and_then(Value::as_str).unwrap_or("Zadanie")));
+            def["active"] = json!(false);
+            match crate::storage::progression::save_quest_definition(&guild_id, &def, now) {
+                Ok(()) => {
+                    crate::storage::economy::audit(&guild_id, &actor, "quest_definition_duplicate", new_id, "Duplikacja zadania", &format!("źródło={id}"), now);
+                    ok(json!({"ok": true}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["quests", "definitions", id, "archive"]) => {
+            let Some(mut def) = crate::storage::progression::quest_definitions(&guild_id).into_iter().find(|d| d.get("id").and_then(Value::as_str) == Some(id)) else { return bad("Nie znaleziono zadania.".into()); };
+            def["active"] = json!(false);
+            match crate::storage::progression::save_quest_definition(&guild_id, &def, now) {
+                Ok(()) => {
+                    crate::storage::economy::audit(&guild_id, &actor, "quest_definition_archive", id, "Archiwizacja zadania", "", now);
+                    ok(json!({"ok": true}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::GET, ["quests", "schedules"]) => ok(json!({"items": crate::storage::progression::quest_schedules(&guild_id)})),
+        (&Method::POST, ["quests", "schedule"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let day = body.get("dayKey").and_then(Value::as_str).unwrap_or("").trim();
+            let delete = body.get("delete").and_then(Value::as_bool).unwrap_or(false);
+            if delete {
+                match crate::storage::progression::delete_quest_schedule(&guild_id, day) { Ok(()) => return ok(json!({"ok": true})), Err(err) => return bad(err) }
+            }
+            let mode = body.get("mode").and_then(Value::as_str).unwrap_or("individual");
+            let set: Vec<String> = body.get("set").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            match crate::storage::progression::save_quest_schedule(&guild_id, day, mode, &set) {
+                Ok(()) => {
+                    crate::storage::economy::audit(&guild_id, &actor, "quest_schedule", day, "Zmiana harmonogramu zadań", mode, now);
+                    ok(json!({"ok": true}))
+                }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["quests", "simulate"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let definition_id = body.get("definitionId").and_then(Value::as_str).unwrap_or("");
+            let events: Vec<(String, f64)> = body.get("events").and_then(Value::as_array).map(|a| a.iter().filter_map(|e| Some((e.get("type")?.as_str()?.to_string(), e.get("amount")?.as_f64().unwrap_or(1.0)))).collect()).unwrap_or_default();
+            match crate::storage::progression::simulation_preview(&guild_id, definition_id, &events) {
+                Ok(v) => ok(v), Err(err) => bad(err),
+            }
+        }
+        (&Method::POST, ["quests", "users", user, action]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let reason = body.get("reason").and_then(Value::as_str).unwrap_or("").trim();
+            match *action {
+                "assign" => {
+                    let def_id = body.get("definitionId").and_then(Value::as_str).unwrap_or("").trim();
+                    if reason.is_empty() { return bad("Podaj powód przypisania zadania.".into()); }
+                    match crate::storage::progression::admin_assign_quest(&guild_id, user, def_id, now) {
+                        Ok(id) => { crate::storage::economy::audit(&guild_id, &actor, "quest_assign", &id, reason, &format!("user={user};definition={def_id}"), now); ok(json!({"ok": true, "assignmentId": id})) }
+                        Err(err) => bad(err),
+                    }
+                }
+                "progress" => {
+                    let assignment_id = body.get("assignmentId").and_then(Value::as_str).unwrap_or("").trim();
+                    let progress = body.get("progress").cloned().unwrap_or(json!({}));
+                    if reason.is_empty() { return bad("Podaj powód zmiany postępu.".into()); }
+                    match crate::storage::progression::admin_set_quest_progress(&guild_id, user, assignment_id, &progress, now) {
+                        Ok(msg) => { crate::storage::economy::audit(&guild_id, &actor, "quest_progress", assignment_id, reason, &format!("user={user}"), now); ok(json!({"ok": true, "message": msg})) }
+                        Err(err) => bad(err),
+                    }
+                }
+                "complete" => {
+                    let assignment_id = body.get("assignmentId").and_then(Value::as_str).unwrap_or("").trim();
+                    if reason.is_empty() { return bad("Podaj powód ukończenia zadania.".into()); }
+                    match crate::storage::progression::admin_complete_quest(&guild_id, user, assignment_id, now) {
+                        Ok(()) => { crate::storage::economy::audit(&guild_id, &actor, "quest_complete", assignment_id, reason, &format!("user={user}"), now); ok(json!({"ok": true})) }
+                        Err(err) => bad(err),
+                    }
+                }
+                "reset" => {
+                    let assignment_id = body.get("assignmentId").and_then(Value::as_str).unwrap_or("").trim();
+                    if reason.is_empty() { return bad("Podaj powód resetu zadania.".into()); }
+                    match crate::storage::progression::admin_reset_quest(&guild_id, user, assignment_id) {
+                        Ok(()) => { crate::storage::economy::audit(&guild_id, &actor, "quest_reset", assignment_id, reason, &format!("user={user}"), now); ok(json!({"ok": true})) }
+                        Err(err) => bad(err),
+                    }
+                }
+                "reroll" => {
+                    if reason.is_empty() { return bad("Podaj powód przyznania wymiany.".into()); }
+                    match crate::storage::progression::admin_grant_reroll(&guild_id, user, now) {
+                        Ok(()) => { crate::storage::economy::audit(&guild_id, &actor, "quest_reroll_grant", user, reason, "", now); ok(json!({"ok": true})) }
+                        Err(err) => bad(err),
+                    }
+                }
+                "cancel" => {
+                    let assignment_id = body.get("assignmentId").and_then(Value::as_str).unwrap_or("").trim();
+                    match crate::storage::progression::admin_cancel_assignment(&guild_id, user, assignment_id, &actor, reason, now) {
+                        Ok(()) => ok(json!({"ok": true})), Err(err) => bad(err),
+                    }
+                }
+                _ => bad("Nieznana akcja administracyjna.".into()),
+            }
+        }
+        (&Method::GET, ["bundles"]) => ok(json!({"items": crate::storage::progression::reward_bundles(&guild_id)})),
+        (&Method::POST, ["bundles"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let id = body.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            let rewards = body.get("rewards").cloned().unwrap_or(json!([]));
+            match crate::storage::progression::save_reward_bundle(&guild_id, id, name, &rewards, now) {
+                Ok(()) => { crate::storage::economy::audit(&guild_id, &actor, "reward_bundle_save", id, "Zapis zestawu nagród", name, now); ok(json!({"ok": true})) }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::DELETE, ["bundles", id]) => {
+            match crate::storage::progression::delete_reward_bundle(&guild_id, id) {
+                Ok(()) => { crate::storage::economy::audit(&guild_id, &actor, "reward_bundle_delete", id, "Usunięcie zestawu nagród", "", now); ok(json!({"ok": true})) }
+                Err(err) => bad(err),
+            }
+        }
+        (&Method::GET, ["notifications"]) => {
+            let target = query.get("userId").map(String::as_str).unwrap_or(&actor);
+            ok(json!({"items": crate::storage::progression::notifications_list(&guild_id, target, 100), "preferences": crate::storage::progression::notification_preferences(&guild_id, target)}))
+        }
+        (&Method::POST, ["notifications", "read"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let id = body.get("id").and_then(Value::as_i64).unwrap_or(0);
+            let target = body.get("userId").and_then(Value::as_str).unwrap_or(&actor);
+            crate::storage::progression::mark_notification_read(&guild_id, target, id, now);
+            ok(json!({"ok": true}))
+        }
+        (&Method::PATCH, ["preferences"]) | (&Method::POST, ["preferences"]) => {
+            let body = match payload() { Ok(v) => v, Err(resp) => return resp };
+            let target = body.get("userId").and_then(Value::as_str).unwrap_or(&actor);
+            let prefs = body.get("preferences").cloned().unwrap_or_else(|| body.clone());
+            match crate::storage::progression::save_notification_preferences(&guild_id, target, &prefs, now) {
+                Ok(()) => ok(json!({"ok": true, "preferences": crate::storage::progression::notification_preferences(&guild_id, target)})),
+                Err(err) => bad(err),
+            }
+        }
+        _ => method_not_allowed(Some("GET, POST, PATCH, DELETE")),
     }
 }
 

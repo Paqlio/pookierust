@@ -597,7 +597,7 @@ fn row_to_wallet(row: &rusqlite::Row<'_>) -> rusqlite::Result<Wallet> {
     })
 }
 
-fn wallet_tx(
+pub(crate) fn wallet_tx(
     tx: &Transaction<'_>,
     guild: &str,
     user: &str,
@@ -605,6 +605,162 @@ fn wallet_tx(
 ) -> Result<Wallet, EconomyError> {
     ensure_account_tx(tx, guild, user, now)?;
     tx.query_row("SELECT guild_id,user_id,cash,bank,reserved,total_earned,total_spent,frozen FROM economy_accounts WHERE guild_id=?1 AND user_id=?2", params![guild, user], row_to_wallet).map_err(|e| EconomyError::StorageError(e.to_string()))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reserve_tx(
+    tx: &Transaction<'_>,
+    guild: &str,
+    user: &str,
+    amount: i64,
+    module: &str,
+    reason: &str,
+    idem: &str,
+    now: i64,
+) -> Result<(), EconomyError> {
+    check_amount(amount)?;
+    let w = wallet_tx(tx, guild, user, now)?;
+    if w.frozen {
+        return Err(EconomyError::Frozen);
+    }
+    if w.cash < amount {
+        return Err(EconomyError::InsufficientFunds {
+            balance: w.cash,
+            required: amount,
+        });
+    }
+    tx.execute("UPDATE economy_accounts SET cash=cash-?3, reserved=reserved+?3, updated_at=?4 WHERE guild_id=?1 AND user_id=?2", params![guild, user, amount, now]).map_err(|e| EconomyError::StorageError(e.to_string()))?;
+    insert_ledger_tx(
+        tx,
+        guild,
+        user,
+        None,
+        amount,
+        KIND_RESERVATION,
+        w.net_worth,
+        w.net_worth,
+        module,
+        reason,
+        &ensure_idem(idem),
+        None,
+        &json!({}),
+        now,
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn release_reserved_tx(
+    tx: &Transaction<'_>,
+    guild: &str,
+    user: &str,
+    amount: i64,
+    module: &str,
+    reason: &str,
+    idem: &str,
+    now: i64,
+) -> Result<(), EconomyError> {
+    check_amount(amount)?;
+    let w = wallet_tx(tx, guild, user, now)?;
+    if w.reserved < amount {
+        return Err(EconomyError::StorageError(
+            "Brak rezerwacji do zwolnienia.".into(),
+        ));
+    }
+    tx.execute("UPDATE economy_accounts SET cash=cash+?3, reserved=reserved-?3, updated_at=?4 WHERE guild_id=?1 AND user_id=?2", params![guild, user, amount, now]).map_err(|e| EconomyError::StorageError(e.to_string()))?;
+    insert_ledger_tx(
+        tx,
+        guild,
+        user,
+        None,
+        amount,
+        KIND_RESERVATION_RELEASE,
+        w.net_worth,
+        w.net_worth,
+        module,
+        reason,
+        &ensure_idem(idem),
+        None,
+        &json!({}),
+        now,
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn capture_reserved_tx(
+    tx: &Transaction<'_>,
+    guild: &str,
+    user: &str,
+    amount: i64,
+    counterparty: Option<&str>,
+    module: &str,
+    reason: &str,
+    idem: &str,
+    now: i64,
+) -> Result<(), EconomyError> {
+    check_amount(amount)?;
+    let w = wallet_tx(tx, guild, user, now)?;
+    if w.reserved < amount {
+        return Err(EconomyError::StorageError(
+            "Brak rezerwacji środków.".into(),
+        ));
+    }
+    tx.execute("UPDATE economy_accounts SET reserved=reserved-?3, total_spent=total_spent+?3, updated_at=?4 WHERE guild_id=?1 AND user_id=?2", params![guild, user, amount, now]).map_err(|e| EconomyError::StorageError(e.to_string()))?;
+    insert_ledger_tx(
+        tx,
+        guild,
+        user,
+        counterparty,
+        -amount,
+        KIND_PURCHASE,
+        w.net_worth,
+        w.net_worth - amount,
+        module,
+        reason,
+        &ensure_idem(idem),
+        None,
+        &json!({}),
+        now,
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn credit_sale_tx(
+    tx: &Transaction<'_>,
+    guild: &str,
+    user: &str,
+    amount: i64,
+    counterparty: Option<&str>,
+    module: &str,
+    reason: &str,
+    idem: &str,
+    now: i64,
+) -> Result<(), EconomyError> {
+    check_amount(amount)?;
+    if amount <= 0 {
+        return Ok(());
+    }
+    let w = wallet_tx(tx, guild, user, now)?;
+    tx.execute("UPDATE economy_accounts SET cash=cash+?3, total_earned=total_earned+?3, updated_at=?4 WHERE guild_id=?1 AND user_id=?2", params![guild, user, amount, now]).map_err(|e| EconomyError::StorageError(e.to_string()))?;
+    insert_ledger_tx(
+        tx,
+        guild,
+        user,
+        counterparty,
+        amount,
+        KIND_SALE,
+        w.net_worth,
+        w.net_worth + amount,
+        module,
+        reason,
+        &ensure_idem(idem),
+        None,
+        &json!({}),
+        now,
+    )?;
+    Ok(())
 }
 
 pub fn get_wallet(guild: &str, user: &str) -> Result<Wallet, EconomyError> {
@@ -724,7 +880,7 @@ pub fn deposit(
     Ok(row)
 }
 
-fn get_settings_in_tx(tx: &Transaction<'_>, guild: &str) -> EconomySettings {
+pub(crate) fn get_settings_in_tx(tx: &Transaction<'_>, guild: &str) -> EconomySettings {
     tx.query_row(
         "SELECT value_json FROM economy_settings WHERE guild_id=?1",
         params![guild],
@@ -1550,6 +1706,15 @@ pub fn purchase_character_offer(
     if tx.commit().is_err() {
         return CharacterPurchaseOutcome::Error("Nie udało się zatwierdzić zakupu.".into());
     }
+    drop(guard);
+    let _ = crate::storage::progression::record_event(
+        guild,
+        user,
+        "CHARACTER_PURCHASES",
+        1.0,
+        &format!("character_purchase:{guild}:{user}:{roll_id}"),
+        now,
+    );
     CharacterPurchaseOutcome::Bought {
         character,
         price,
@@ -1689,6 +1854,15 @@ pub fn claim_daily(guild: &str, user: &str, now: i64) -> Result<(i64, i64, bool)
     );
     tx.commit()
         .map_err(|e| EconomyError::StorageError(e.to_string()))?;
+    drop(guard);
+    let _ = crate::storage::progression::record_event(
+        guild,
+        user,
+        "DAILY_REWARD_CLAIMED",
+        1.0,
+        &format!("daily:{guild}:{user}:{day}"),
+        now,
+    );
     let max_streak = streak >= settings.daily_rewards.len() as i64;
     Ok((reward, streak, max_streak))
 }
@@ -1720,6 +1894,7 @@ pub fn try_text_reward(
     now: i64,
 ) -> Option<i64> {
     let settings = get_settings(guild);
+    let multiplier = crate::storage::progression::money_multiplier(guild, user);
     if !settings.text_enabled {
         return None;
     }
@@ -1799,6 +1974,7 @@ pub fn try_text_reward(
     } else {
         settings.text_min
     };
+    reward = ((reward as f64) * multiplier).round() as i64;
     reward = reward.min(settings.text_daily_cap - total).max(0);
     if reward <= 0 {
         let _ = tx.commit();
@@ -1860,6 +2036,7 @@ pub fn on_voice_minute(
         return None;
     }
     let day = warsaw_day(now);
+    let multiplier = crate::storage::progression::money_multiplier(guild, user);
     let Ok(conn) = conn() else { return None };
     let mut guard = conn.lock().unwrap_or_else(|e| e.into_inner());
     let tx = guard
@@ -1877,8 +2054,7 @@ pub fn on_voice_minute(
         let _ = tx.commit();
         return None;
     }
-    let reward = settings
-        .voice_reward
+    let reward = (((settings.voice_reward as f64) * multiplier).round() as i64)
         .min(settings.voice_daily_cap - total)
         .max(0);
     if reward <= 0 {
@@ -1952,6 +2128,56 @@ pub fn reward_level_up(
         }
     }
     let _ = now;
+    total
+}
+
+/// Grants level-up rewards inside an existing SQLite transaction.
+pub(crate) fn reward_level_up_tx(
+    tx: &Transaction<'_>,
+    guild: &str,
+    user: &str,
+    old_level: i32,
+    new_level: i32,
+    source: &str,
+    now: i64,
+) -> i64 {
+    let settings = get_settings_in_tx(tx, guild);
+    if settings.level_base_reward <= 0 && settings.level_milestones.is_empty() {
+        return 0;
+    }
+    let mut total = 0;
+    for level in (old_level + 1)..=new_level {
+        let mut amount = settings.level_base_reward;
+        let bonus = match level {
+            10 => 200,
+            25 => 500,
+            50 => 1000,
+            100 => 2500,
+            _ => 0,
+        };
+        if bonus > 0 && settings.level_milestones.contains(&(level as i64)) {
+            amount += bonus;
+        }
+        if amount <= 0 {
+            continue;
+        }
+        let idem = format!("level:{guild}:{user}:{level}");
+        if credit_tx(
+            tx,
+            guild,
+            user,
+            amount,
+            KIND_LEVEL,
+            "leveling",
+            &format!("Poziom {level} ({source})"),
+            &idem,
+            now,
+        )
+        .is_ok()
+        {
+            total += amount;
+        }
+    }
     total
 }
 
@@ -2193,6 +2419,23 @@ pub fn market_buy(
     );
     tx.commit()
         .map_err(|e| EconomyError::StorageError(e.to_string()))?;
+    drop(guard);
+    let _ = crate::storage::progression::record_event(
+        guild,
+        buyer,
+        "CHARACTER_PURCHASES",
+        1.0,
+        &format!("market_buy:{guild}:{listing_id}"),
+        now,
+    );
+    let _ = crate::storage::progression::record_event(
+        guild,
+        &seller,
+        "CHARACTER_SALES",
+        1.0,
+        &format!("market_sale:{guild}:{listing_id}"),
+        now,
+    );
     Ok((seller, price, seller_amount))
 }
 

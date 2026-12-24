@@ -246,25 +246,7 @@ ID oferty: `{}`", listing.name, settings.format_money(listing.price), listing.id
 }
 inventory::submit! { CommandRegistration { create: || Box::new(RynekCommand) } }
 
-struct EkwipunekCommand;
-impl SlashCommand for EkwipunekCommand {
-    fn build(&self) -> CreateCommand<'static> { CreateCommand::new("ekwipunek").description("Pokaż swój ekwipunek przedmiotów") }
-    fn run<'a>(&'a self, ctx: &'a Context, command: &'a CommandInteraction) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let Some(guild_id) = command.guild_id else { return };
-            let guild = guild_id.get().to_string();
-            let user = actor_id(command).get().to_string();
-            let items = eco::inventory_items(&guild, &user);
-            let mut panel = ui::brand("Ekwipunek").text("`🎒`〡Przedmioty z przyszłych sklepów i nagród pojawią się tutaj.");
-            if items.is_empty() { panel = panel.text("Ekwipunek jest pusty."); }
-            for (product, kind, quantity, expires, equipped) in items {
-                panel = panel.field(format!("`📦`〡{product}"), format!("typ: `{kind}` • ilość: **{quantity}**{}", if expires > 0 { format!(" • wygasa <t:{expires}:R>") } else { String::new() }) + if equipped { " • założone" } else { "" });
-            }
-            reply_panel(ctx, command, panel.footer(), true).await;
-        })
-    }
-}
-inventory::submit! { CommandRegistration { create: || Box::new(EkwipunekCommand) } }
+// Komenda /ekwipunek jest zarejestrowana w commands/progression.rs (Universal Inventory).
 
 struct PrzelewCommand;
 impl SlashCommand for PrzelewCommand {

@@ -99,6 +99,56 @@ Rejestracja komend globalnych używa `data/commands.hash` i listy istniejących 
 - Auth: OAuth2 Discord (`/api/v1/auth/login`, `/callback`) i fallback hasła (`POST /api/v1/auth/login`), sesja w cookie HttpOnly + CSRF, wymuszanie `deployment.allowed-guilds`.
 - Endpointy: health, system status/health/diagnostics, guilds, dashboard, analytics, member-events, users (CRUD/akcje/eksport/bulk), leveling (+PATCH), weekly, coinflip, quiz, invites, giveaways, polls, suggestions, tickets, logs, message-logs, welcome, anime (pełny kontroler: settings, schedule, search, media, recommendations, publications, preview, actions, notifications), tempvoice, questions (pełny CRUD/import/eksport/settings/publish/history), channels, roles, moderation, wrapped (+card/publish/history), config (GET/PATCH/validate), messages (GET/POST/PATCH/DELETE), custom-commands, automod, workflows, audit, alerts, notifications, preferences, permissions, admin-suite, jobs, release (deployments/backups/tests/restore/migracje), SSE `/events`.
 
+## Economy 2.0 — Universal Inventory, Auction House i Quest Engine
+
+Moduly korzystaja z jednej bazy SQLite (`data/anime-collection.db`, WAL) oraz wspolnych uslug:
+`EconomyService` (`src/storage/economy.rs`), `InventoryService`/`EffectService` i `AuctionService` oraz `QuestService`/`RewardService` (`src/storage/progression.rs`).
+
+### Komendy
+
+- `/ekwipunek [szukaj] [kategoria] [sortowanie]` — ekwipunek, szczegoly, uzycie, wyposazenie, przekazanie, sprzedaz, wystawienie na aukcje, usuwanie, aktywne efekty.
+- `/aukcje [zakladka] [sortowanie]` — centrum aukcyjne: aukcje postaci i przedmiotow, licytowanie, automatyczna licytacja, Kup teraz, obserwowane, historia, anulowanie.
+- `/zadania` — zadania dzienne, postep, nagrody, bonus za komplet, seria, wymiany, historia.
+- `/portfel`, `/daily`, `/sklep`, `/rynek`, `/przelew`, `/ekonomia-admin`, `/ranking majatki` — Economy Core 1.0.
+
+### Dashboard
+
+- `GET /api/v1/guilds/{id}/progression` — pelne dane dashboardu (ekwipunek, efekty, aukcje, zadania, statystyki, audyt).
+- `GET /api/v1/guilds/{id}/progression/inventory?page=&pageSize=&search=&type=&rarity=&status=&sort=` — backendowa paginacja i filtrowanie definicji.
+- `POST /api/v1/guilds/{id}/progression/items` — zapis definicji (szkic/publikacja), `POST .../items/{id}/archive`, `POST .../items/{id}/duplicate`.
+- `POST .../progression/inventory/grant`, `POST .../inventory/remove`, `POST .../inventory/effects/cancel` — administracja ekwipunkiem (z powodem i audytem).
+- `GET .../progression/users/{userId}` — ekwipunek, rezerwacje, aktywne efekty, zadania, historia, seria, powiadomienia.
+- `GET .../progression/auctions?...`, `GET .../auctions/{id}`, `GET .../auctions/history`, `PATCH .../auctions/settings`, `POST .../auctions/{id}/cancel`.
+- `GET .../progression/quests/objectives`, `GET/POST .../quests/definitions`, `POST .../quests/definitions/{id}/duplicate|archive`, `PATCH .../quests/settings`, `GET/POST .../quests/schedule`, `POST .../quests/simulate`, `POST .../quests/users/{userId}/assign|progress|complete|reset|reroll|cancel`.
+- `GET/POST/DELETE .../progression/bundles` — edytor zestawow nagrod.
+- `PATCH .../progression/effects/settings` — zasady laczenia boosterow (`extend`, `replace`, `max`, `reject`).
+- `GET .../progression/notifications`, `POST .../progression/notifications/read`, `PATCH .../progression/preferences`.
+- Strona dashboardu: `/progression.html` (link `Progresja` w `/panel-www` i `/economy.html`).
+
+Wazne: frontend w repozytorium to zbudowane statyczne pliki React/CSS w `resources/web` (brak zrodel TS/package.json); strona `progression.html` jest samodzielna i korzysta z tych samych stylow, motywow i endpointow API.
+
+### Model danych (migracje automatyczne w `progression::init`)
+
+Tabele: `item_definitions`, `item_definition_versions`, `inventory_entries`, `item_instances`, `inventory_reservations`, `inventory_transactions`, `active_effects`, `auctions`, `auction_bids`, `auction_auto_bids`, `auction_watchlists`, `auction_watch_notifications`, `auction_status_history`, `auction_settlements`, `quest_definitions`, `quest_definition_versions`, `quest_assignments`, `quest_reward_claims`, `quest_streaks`, `quest_rerolls`, `quest_schedules`, `quest_settings`, `quest_event_log`, `reward_bundles`, `processed_domain_events`, `progression_notifications`, `progression_notification_preferences`, `progression_settings`.
+Wszystkie rekordy serwera maja `guild_id`; `auction_settlements` i `quest_reward_claims` zapewniaja idempotencje. Wlasnosc postaci pozostaje w istniejacej tabeli `ownership` (aukcje postaci aktualizuja ja w tej samej transakcji SQLite, bez drugiej tabeli wlascicieli).
+
+### Integracje
+
+- Poziomy: XP Booster (`GRANT_XP_BOOST`) mnozy XP z czatu/VC; nagrody poziomow bez zmian.
+- Ekonomia: Money Booster (`GRANT_MONEY_BOOST`) mnozy wylacznie nagrody za aktywnosc tekstowa/voice — nie przelewy, zwroty ani operacje administracyjne.
+- Anime Collection: Roll Ticket (`GRANT_EXTRA_ROLLS`) dodaje `bonus_rolls` do `user_roll_limits` (osobny licznik, zuzywany po wykorzystaniu limitu godzinowego); Profile Frame jest rysowana na karcie postaci i podswietla panel profilu.
+- Aukcje uzywaja `EconomyService` (`reserve_tx`, `release_reserved_tx`, `capture_reserved_tx`, `credit_sale_tx`) w tej samej transakcji SQLite co ekwipunek/postacie.
+- Zdarzenia domenowe (`record_events`) sa deduplikowane w `processed_domain_events`; ekonomiczne emituja dopiero po zatwierdzeniu transakcji; `record_events` grupuje wiele zdarzen z jednej wiadomosci/ticka VC w jednej transakcji.
+- Powiadomienia trafiaja do Notification Center (`progression_notifications`) i sa wysylane jako DM przez wspolny scheduler (`src/modules/progression_scheduler.rs`, tick 30 s); brak DM nie przerywa rozliczen.
+
+### Rozszerzanie systemu
+
+1. Nowy przedmiot: dodaj definicje w dashboardzie (Item Editor) lub `POST .../progression/items`; efekty wybieraj z rejestru obslugiwanych typow (`GRANT_XP_BOOST`, `GRANT_MONEY_BOOST`, `GRANT_EXTRA_ROLLS`, `GRANT_QUEST_REROLL`, `GRANT_AUCTION_SLOT`, `EQUIP_PROFILE_FRAME`, `EQUIP_PROFILE_BACKGROUND`, `GRANT_CURRENCY`, `GRANT_XP`, `GRANT_ITEM`). Warstwy nie da sie rozszerzyc dowolnym kodem/SQL — nowy typ efektu wymaga handlera w `apply_effects_tx`.
+2. Nowa waluta/operacja: nie modyfikuj `economy_accounts` bezposrednio — uzywaj `EconomyService`/`*_tx` z `module`, `reason`, unikalnym `idempotency_key`.
+3. Nowy typ celu zadania: dodaj wpis w `quest_objective_registry()` i obsluge w `record_events` (lub nowy event domenowy z unikalnym `event_id`).
+4. Nowy typ nagrody: dodaj obsluge w `grant_reward_list` (monety, XP, przedmioty, boostery, losowania, tytuly/odznaki) i zestawy w `reward_bundles`.
+5. Nowy typ aukcji: `source_type` w `auctions` + obsluga w `deliver_auction_asset`; ceny i limity zawsze waliduj po stronie backendu.
+
 ## Wydajnosc, stabilnosc i diagnostyka
 
 - Konfiguracja jest wczytywana raz do silnie typowanego `Settings` i udostepniana atomowo przez `ArcSwap` (bez blokad i klonowania przy odczycie); `cargo` waliduje ustawienia przy starcie, a `POOKIE_LOG`/`[logging].level` steruja poziomem logow `tracing`.

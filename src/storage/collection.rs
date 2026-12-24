@@ -1296,15 +1296,18 @@ pub fn create_roll(req: CreateRollRequest<'_>, now: i64) -> Result<LimitsInfo, S
         params![req.guild_id, req.user_id, now],
     )
     .ok();
+    let using_bonus = used >= req.settings.rolls_per_hour && bonus > 0;
+    let remaining_bonus = if using_bonus { bonus - 1 } else { bonus };
     tx.execute(
-        "UPDATE user_roll_limits SET hour_key=?3, rolls_used=?4, last_roll_at=?5, cooldown_until=?6 WHERE guild_id=?1 AND user_id=?2",
+        "UPDATE user_roll_limits SET hour_key=?3, rolls_used=?4, last_roll_at=?5, cooldown_until=?6, bonus_rolls=?7 WHERE guild_id=?1 AND user_id=?2",
         params![
             req.guild_id,
             req.user_id,
             hour_key,
             used + 1,
             now,
-            now + req.settings.roll_cooldown_seconds
+            now + req.settings.roll_cooldown_seconds,
+            remaining_bonus
         ],
     )
     .map_err(|err| err.to_string())?;

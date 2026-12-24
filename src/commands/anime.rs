@@ -2765,6 +2765,22 @@ async fn handle_anime(ctx: &serenity::all::Context, command: &CommandInteraction
     let today = today_in(tz);
     let per_page = settings.per_page as i64;
     let (sub, _options) = subcommand(command).unwrap_or(("", &[]));
+    if matches!(sub, "panel" | "" | "premiery")
+        && let Some(guild_id) = command.guild_id
+    {
+        let guild = guild_id.get().to_string();
+        let user = crate::utils::interaction::actor_id(command).get().to_string();
+        let now = crate::storage::economy::now_epoch();
+        let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        crate::storage::progression::record_event(
+            &guild,
+            &user,
+            "ANIME_SCHEDULE_VIEWED",
+            1.0,
+            &format!("schedule:{guild}:{user}:{day}"),
+            now,
+        );
+    }
 
     match sub {
         "panel" | "" => {
