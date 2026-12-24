@@ -393,6 +393,219 @@ fn draw_paw(img: &mut RgbaImage, x: f32, y: f32, size: f32) {
     draw_paw_alpha(img, x, y, size, rgba(0xFFFFFF, 13));
 }
 
+fn font_supports(text: &str) -> bool {
+    use ab_glyph::Font;
+    let face = super::render::font();
+    text.chars()
+        .all(|ch| ch.is_whitespace() || face.glyph_id(ch).0 != 0)
+}
+
+fn format_count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn rounded_contains(px: i32, py: i32, w: i32, h: i32, r: i32) -> bool {
+    if px < 0 || py < 0 || px >= w || py >= h {
+        return false;
+    }
+    let r = r.min(w / 2).min(h / 2);
+    let cx = if px < r {
+        r
+    } else if px >= w - r {
+        w - r - 1
+    } else {
+        px
+    };
+    let cy = if py < r {
+        r
+    } else if py >= h - r {
+        h - r - 1
+    } else {
+        py
+    };
+    let dx = (px - cx) as f32;
+    let dy = (py - cy) as f32;
+    dx * dx + dy * dy <= (r as f32 + 0.5).powi(2)
+}
+
+fn draw_rounded_cover(
+    img: &mut RgbaImage,
+    source: &RgbaImage,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    radius: u32,
+) {
+    if source.width() == 0 || source.height() == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let scale = (w as f32 / source.width() as f32).max(h as f32 / source.height() as f32);
+    let rw = ((source.width() as f32 * scale).ceil() as u32).max(w);
+    let rh = ((source.height() as f32 * scale).ceil() as u32).max(h);
+    let resized = image::imageops::resize(source, rw, rh, image::imageops::FilterType::Triangle);
+    let offset_x = (rw - w) / 2;
+    let offset_y = (rh - h) / 2;
+    for py in 0..h {
+        for px in 0..w {
+            if !rounded_contains(px as i32, py as i32, w as i32, h as i32, radius as i32) {
+                continue;
+            }
+            let src = resized.get_pixel(offset_x + px, offset_y + py);
+            let alpha = src[3] as f32 / 255.0;
+            if alpha > 0.0 {
+                composite_pixel(
+                    img,
+                    x + px as i32,
+                    y + py as i32,
+                    Rgba([src[0], src[1], src[2], 255]),
+                    alpha,
+                );
+            }
+        }
+    }
+}
+
+pub fn render_postac_card(
+    name: &str,
+    native_name: &str,
+    anime: &str,
+    favourites: u64,
+    character_id: u64,
+    image: Option<&Arc<RgbaImage>>,
+) -> Vec<u8> {
+    const W: u32 = 1000;
+    const H: u32 = 620;
+    const PORTRAIT_X: i32 = 48;
+    const PORTRAIT_Y: i32 = 78;
+    const PORTRAIT_W: u32 = 300;
+    const PORTRAIT_H: u32 = 464;
+    const RIGHT_X: i32 = 392;
+    const RIGHT_W: u32 = 544;
+
+    let pink = accent();
+    let sub = rgba(0xC9CCD3, 255);
+    let white = Rgba([255, 255, 255, 255]);
+    let track = rgba(0x1E1F22, 255);
+
+    let mut img = RgbaImage::from_pixel(W, H, Rgba([0, 0, 0, 0]));
+    fill_rounded_card(&mut img, W, H, 22, 0x3A2230, 0x191622, rgba(pink, 90));
+    draw_paw(&mut img, 934.0, 548.0, 46.0);
+    draw_paw(&mut img, 978.0, 92.0, 30.0);
+    draw_paw(&mut img, 676.0, 558.0, 24.0);
+    fill_heart_solid(&mut img, 906.0, 164.0, 22.0, rgba(pink, 210));
+    fill_heart_solid(&mut img, 946.0, 128.0, 11.0, rgba(0xFF5C96, 175));
+
+    fill_rounded(
+        &mut img,
+        PORTRAIT_X - 10,
+        PORTRAIT_Y - 10,
+        PORTRAIT_W + 20,
+        PORTRAIT_H + 20,
+        30,
+        rgba(pink, 42),
+    );
+    fill_rounded(
+        &mut img, PORTRAIT_X, PORTRAIT_Y, PORTRAIT_W, PORTRAIT_H, 24, track,
+    );
+    if let Some(image) = image {
+        draw_rounded_cover(
+            &mut img, image, PORTRAIT_X, PORTRAIT_Y, PORTRAIT_W, PORTRAIT_H, 24,
+        );
+    } else {
+        let letter = name
+            .chars()
+            .next()
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
+        let width = text_width_baseline(128.0, &letter, true) as i32;
+        draw_text_baseline(
+            &mut img,
+            PORTRAIT_X + (PORTRAIT_W as i32 - width) / 2,
+            PORTRAIT_Y + 268,
+            128.0,
+            sub,
+            &letter,
+            true,
+        );
+    }
+    stroke_rounded_rect(
+        &mut img,
+        PORTRAIT_X - 4,
+        PORTRAIT_Y - 4,
+        PORTRAIT_W + 8,
+        PORTRAIT_H + 8,
+        28,
+        7,
+        rgba(pink, 255),
+    );
+
+    fill_rounded(&mut img, RIGHT_X, 76, 236, 38, 19, rgba(pink, 255));
+    draw_centered_text(
+        &mut img,
+        RIGHT_X,
+        76,
+        236,
+        38,
+        18.0,
+        white,
+        "LOSOWA POSTAĆ ANIME",
+        true,
+    );
+    let name_text = trim_baseline(58.0, name, RIGHT_W, true);
+    draw_text_baseline(&mut img, RIGHT_X, 194, 58.0, white, &name_text, true);
+    let native_trimmed = native_name.trim();
+    let subtitle = if !native_trimmed.is_empty() && font_supports(native_trimmed) {
+        native_trimmed
+    } else {
+        "Postać z AniList"
+    };
+    let subtitle_text = trim_baseline(26.0, subtitle, RIGHT_W, false);
+    draw_text_baseline(&mut img, RIGHT_X, 236, 26.0, sub, &subtitle_text, false);
+
+    let line_y = 270;
+    for x in RIGHT_X..(RIGHT_X + RIGHT_W as i32) {
+        composite_pixel(&mut img, x, line_y, rgba(0xFFFFFF, 42), 1.0);
+    }
+
+    draw_text_baseline(&mut img, RIGHT_X, 322, 20.0, rgba(pink, 255), "ANIME", true);
+    let anime_text = trim_baseline(34.0, anime, RIGHT_W, true);
+    draw_text_baseline(&mut img, RIGHT_X, 368, 34.0, white, &anime_text, true);
+
+    let fav_text = format!("{} ulubionych na AniList", format_count(favourites));
+    draw_text_baseline(&mut img, RIGHT_X, 436, 24.0, sub, &fav_text, false);
+    fill_rounded(&mut img, RIGHT_X, 470, 170, 34, 17, rgba(pink, 34));
+    draw_centered_text(
+        &mut img,
+        RIGHT_X,
+        470,
+        170,
+        34,
+        18.0,
+        sub,
+        &format!("#{character_id}"),
+        true,
+    );
+    draw_text_baseline(
+        &mut img,
+        RIGHT_X,
+        558,
+        19.0,
+        rgba(0xC9CCD3, 190),
+        "Wybierz rolę przyciskami pod kartą",
+        false,
+    );
+    encode_png(&img)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_rank(
     name: &str,

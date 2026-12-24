@@ -245,6 +245,19 @@ pub fn default_automod_rules() -> Vec<AutoModRule> {
     .collect()
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PostacClaim {
+    pub character_id: u64,
+    pub name: String,
+    pub native_name: String,
+    pub anime: String,
+    pub image: String,
+    pub site_url: String,
+    pub role: String,
+    pub claimed_at: i64,
+}
+
 pub type QuizMap = HashMap<String, QuizStats>;
 pub type SuggestionMap = HashMap<String, Suggestion>;
 pub type PollMap = HashMap<String, PollStored>;
@@ -252,6 +265,7 @@ pub type GiveawayMap = HashMap<String, GiveawayStored>;
 pub type GiveawayHistoryMap = HashMap<String, GiveawayHistory>;
 pub type BroadcastMap = HashMap<String, Announcement>;
 pub type WarningMap = HashMap<String, Vec<WarningEntry>>;
+pub type PostacMap = HashMap<String, PostacClaim>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

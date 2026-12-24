@@ -234,11 +234,13 @@ fn command_registry_matches_catalog() {
         "kiss",
         "komplement",
         "moneta",
+        "moja-postac",
         "opening",
         "ostrzezenia",
         "panel",
         "ping",
         "polec",
+        "postac",
         "poll",
         "pytanie",
         "quiztop",
@@ -246,6 +248,7 @@ fn command_registry_matches_catalog() {
         "regulamin",
         "resetpoziomy",
         "resettydzien",
+        "rozwod",
         "roles",
         "serverstats",
         "sezon",
@@ -264,6 +267,7 @@ fn command_registry_matches_catalog() {
         "warn",
         "watchlist",
         "wrapped",
+        "wymiana",
         "wrappedadmin",
         "zapisz",
     ];
@@ -347,6 +351,15 @@ fn png_renderers_produce_valid_images() {
     assert!(channels.starts_with(&[0x89, b'P', b'N', b'G']));
     let top_users = crate::ui::wrapped::render_top_users_card(&[], &[], &[], "Top", 900, 620);
     assert!(top_users.starts_with(&[0x89, b'P', b'N', b'G']));
+    let postac = crate::ui::card::render_postac_card(
+        "Satoru Gojou",
+        "五条 悟",
+        "Jujutsu Kaisen",
+        40449,
+        127691,
+        None,
+    );
+    assert!(postac.starts_with(&[0x89, b'P', b'N', b'G']));
 }
 
 #[test]

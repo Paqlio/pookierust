@@ -32,6 +32,7 @@ pub struct AppState {
     pub giveaway_history: JsonData<GiveawayHistoryMap>,
     pub broadcasts: JsonData<BroadcastMap>,
     pub warnings: JsonData<WarningMap>,
+    pub postacie: JsonData<PostacMap>,
     pub temp_voice: JsonData<Vec<i64>>,
     pub invites: JsonData<InviteStored>,
     pub custom_commands: JsonData<CustomCommandState>,
@@ -104,6 +105,7 @@ impl AppState {
         self.giveaway_history.save();
         self.broadcasts.save();
         self.warnings.save();
+        self.postacie.save();
         self.temp_voice.save();
         self.invites.save();
         self.custom_commands.save();
@@ -163,6 +165,7 @@ fn build_state(data_dir: PathBuf) -> AppState {
         giveaway_history: JsonData::new(data_dir.join("giveaway-history.json")),
         broadcasts: JsonData::new(data_dir.join("broadcasts.json")),
         warnings: JsonData::new(data_dir.join("warnings.json")),
+        postacie: JsonData::new(data_dir.join("postacie.json")),
         temp_voice: JsonData::new(data_dir.join("temp-voice.json")),
         invites: JsonData::new(data_dir.join("invites.json")),
         custom_commands: JsonData::new(data_dir.join("custom-commands.json")),
@@ -196,6 +199,7 @@ fn build_state(data_dir: PathBuf) -> AppState {
     state.giveaway_history.load();
     state.broadcasts.load();
     state.warnings.load();
+    state.postacie.load();
     state.temp_voice.load();
     state.invites.load();
     state.custom_commands.load();
