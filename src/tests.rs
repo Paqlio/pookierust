@@ -230,9 +230,13 @@ fn command_registry_matches_catalog() {
         "dopasowanie",
         "eksportpoziomy",
         "importlevelsy",
+        "kolekcja",
+        "kolekcja-admin",
+        "kolekcjoner",
+        "losuj",
+        "wishlist",
         "komplement",
         "losowanie",
-        "moja-postac",
         "moneta",
         "ogloszenie",
         "ostrzez",
@@ -247,7 +251,6 @@ fn command_registry_matches_catalog() {
         "ranking",
         "resetpoziomy",
         "resettydzien",
-        "rozwod",
         "rzut",
         "statystyki",
         "statystyki-aktywnosci",
@@ -340,6 +343,7 @@ fn command_permissions_anime_structure_and_help_categories() {
         .collect();
     let admin_commands = [
         "anime-admin",
+        "kolekcja-admin",
         "wrapped-admin",
         "panel",
         "ustaw",
@@ -515,6 +519,184 @@ fn png_renderers_produce_valid_images() {
         None,
     );
     assert!(postac.starts_with(&[0x89, b'P', b'N', b'G']));
+    let collection = crate::ui::card::render_collection_card(
+        "Satoru Gojou",
+        "五条 悟",
+        "Jujutsu Kaisen",
+        "legendary",
+        5,
+        40449,
+        8100,
+        127691,
+        "DOSTĘPNA",
+        None,
+        None,
+        None,
+    );
+    assert!(collection.starts_with(&[0x89, b'P', b'N', b'G']));
+}
+
+#[test]
+fn collection_limits_claims_pity_and_trades() {
+    use crate::storage::collection as c;
+    let _ = crate::state::init_state(temp_dir("collection_test"));
+    let guild = "999000111222333444";
+    let a = "111000111222333444";
+    let b = "222000111222333444";
+    let settings = c::CollectionSettings::default();
+    assert!(settings.validate().is_empty());
+    let chars = vec![
+        c::CharacterRow {
+            character_id: 900000001,
+            name: "Testowa Postać A".into(),
+            native_name: String::new(),
+            image: String::new(),
+            site_url: "https://anilist.co/character/900000001".into(),
+            description: "Opis testowy".into(),
+            favourites: 25000,
+            gender: "Female".into(),
+            has_anime: true,
+            has_manga: false,
+            series: "Testowa Seria".into(),
+            series_json: vec!["Testowa Seria".into()],
+            rarity: "legendary".into(),
+            value: 6500,
+            updated_at: 1,
+            blocked: false,
+        },
+        c::CharacterRow {
+            character_id: 900000002,
+            name: "Testowa Postać B".into(),
+            native_name: String::new(),
+            image: String::new(),
+            site_url: "https://anilist.co/character/900000002".into(),
+            description: String::new(),
+            favourites: 100,
+            gender: "Male".into(),
+            has_anime: true,
+            has_manga: false,
+            series: "Testowa Seria".into(),
+            series_json: vec!["Testowa Seria".into()],
+            rarity: "common".into(),
+            value: 110,
+            updated_at: 1,
+            blocked: false,
+        },
+    ];
+    let _ = c::upsert_characters(&chars);
+    let now = 1_800_000_000;
+    let roll1 = "test-roll-1";
+    let req = c::CreateRollRequest {
+        roll_id: roll1,
+        guild_id: guild,
+        channel_id: "333000111222333444",
+        user_id: a,
+        character_id: 900000001,
+        rarity: "legendary",
+        filter_type: "all",
+        settings: &settings,
+        replace_roll_id: None,
+    };
+    let limits = c::create_roll(req, now).expect("roll");
+    assert_eq!(limits.max, 10);
+    assert_eq!(limits.remaining, 9);
+    let active_blocked = c::create_roll(
+        c::CreateRollRequest {
+            roll_id: "test-roll-dup",
+            guild_id: guild,
+            channel_id: "333000111222333444",
+            user_id: a,
+            character_id: 900000002,
+            rarity: "common",
+            filter_type: "all",
+            settings: &settings,
+            replace_roll_id: None,
+        },
+        now + 4,
+    );
+    assert!(active_blocked.is_err());
+    // Dwie osoby jednocześnie próbują przejąć tę samą kartę.
+    let g1 = guild.to_string();
+    let a1 = a.to_string();
+    let g2 = guild.to_string();
+    let b2 = b.to_string();
+    let h1 = std::thread::spawn(move || {
+        c::claim_character(
+            &g1,
+            &a1,
+            "test-roll-1",
+            &c::CollectionSettings::default(),
+            now + 20,
+        )
+    });
+    let h2 = std::thread::spawn(move || {
+        c::claim_character(
+            &g2,
+            &b2,
+            "test-roll-1",
+            &c::CollectionSettings::default(),
+            now + 20,
+        )
+    });
+    let r1 = h1.join().expect("thread 1");
+    let r2 = h2.join().expect("thread 2");
+    let claimed = matches!(r1, c::ClaimOutcome::Claimed { .. }) as u8
+        + matches!(r2, c::ClaimOutcome::Claimed { .. }) as u8;
+    assert_eq!(claimed, 1, "dokładnie jedna osoba może przejąć postać");
+    let owner = c::owner_of(guild, 900000001).expect("owner");
+    assert!(owner.0 == a || owner.0 == b);
+    let (entries_a, summary_a) = c::collection_entries(guild, a, "value", "");
+    let (entries_b, summary_b) = c::collection_entries(guild, b, "value", "");
+    assert_eq!(summary_a.count + summary_b.count, 1);
+    assert!(summary_a.total_value + summary_b.total_value >= 110);
+    // Pity
+    let mut avail = std::collections::HashMap::new();
+    for rarity in ["common", "uncommon", "rare", "epic", "legendary"] {
+        avail.insert(rarity, 5usize);
+    }
+    assert!(matches!(
+        c::pick_rarity(&settings, 29, 0, &avail),
+        Some("epic" | "legendary")
+    ));
+    assert_eq!(c::pick_rarity(&settings, 0, 99, &avail), Some("legendary"));
+    // Wymiana: najpierw druga postać trafia do drugiego użytkownika.
+    let _ = c::create_roll(
+        c::CreateRollRequest {
+            roll_id: "test-roll-2",
+            guild_id: guild,
+            channel_id: "333000111222333444",
+            user_id: b,
+            character_id: 900000002,
+            rarity: "common",
+            filter_type: "all",
+            settings: &settings,
+            replace_roll_id: None,
+        },
+        now + 100,
+    )
+    .expect("roll 2");
+    let owner_a = owner.0.clone();
+    let other = if owner_a == a { b } else { a };
+    let second_owner = b;
+    let _ = second_owner;
+    let claim = c::claim_character(guild, other, "test-roll-2", &settings, now + 101);
+    assert!(matches!(claim, c::ClaimOutcome::Claimed { .. }));
+    let trade = c::trade_create(guild, &owner_a, other, 0, 0, now + 200).expect("trade");
+    assert!(c::trade_add_items(&trade.id, &owner_a, "offer", &[900000001]).is_ok());
+    assert!(c::trade_add_items(&trade.id, other, "request", &[900000002]).is_ok());
+    let sent = c::trade_send(&trade.id, &owner_a, now + 201).expect("send");
+    assert_eq!(sent.status, "pending");
+    assert!(matches!(
+        c::trade_target_accept(&trade.id, other, now + 202),
+        c::TradeActionOutcome::Updated(..)
+    ));
+    let done = c::trade_finalize(&trade.id, &owner_a, now + 203).expect("finalize");
+    assert_eq!(done.status, "completed");
+    assert_eq!(c::owner_of(guild, 900000001).expect("owner").0, other);
+    assert_eq!(c::owner_of(guild, 900000002).expect("owner").0, owner_a);
+    let _ = entries_a;
+    let _ = entries_b;
+    let _ = summary_b;
 }
 
 #[test]

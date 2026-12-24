@@ -27,6 +27,10 @@ impl SlashCommand for DashboardCommand {
                     CreateButton::new_link(format!("{panel_url}/command-manager.html"))
                         .label("Menedżer komend"),
                 );
+                buttons.push(
+                    CreateButton::new_link(format!("{panel_url}/anime-collection.html"))
+                        .label("Kolekcja"),
+                );
             }
             let panel = ui::brand(format!("Panel {}", crate::config::BOT_NAME))
                 .banner("banner.png", assets::banner())

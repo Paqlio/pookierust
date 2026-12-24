@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101119" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Pookie-chan — Anime Collection 2.0</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/assets/index-B3sCAsVz.css" />
+    <style>
+      body { margin: 0; font-family: "Plus Jakarta Sans", sans-serif; background: var(--base-100, #101119); color: var(--base-content, #f2f3f5); }
+      .wrap { max-width: 1240px; margin: 0 auto; padding: 26px 18px 60px; }
+      .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+      .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+      .tab { border: 1px solid var(--line, #343741); background: var(--base-200, #1b1d24); color: inherit; padding: 8px 12px; border-radius: 10px; cursor: pointer; font-size: 12px; }
+      .tab.active { background: var(--primary, #ee266f); border-color: transparent; color: white; }
+      .panel { background: var(--base-200, #1b1d24); border: 1px solid var(--line, #343741); border-radius: 14px; padding: 16px; }
+      .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+      .stat b { display: block; font-size: 22px; margin-top: 4px; }
+      .muted { color: var(--muted, #949ba4); font-size: 12px; }
+      table { width: 100%; border-collapse: collapse; font-size: 12px; }
+      th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line, #2a2d37); vertical-align: top; }
+      th { color: var(--muted, #949ba4); font-weight: 600; }
+      input, select { width: 100%; box-sizing: border-box; background: var(--base-300, #242733); color: inherit; border: 1px solid var(--line, #343741); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+      label { display: block; font-size: 11px; color: var(--muted, #949ba4); margin-bottom: 4px; }
+      .form-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+      .btn { border: 0; border-radius: 10px; padding: 9px 14px; font-weight: 600; cursor: pointer; background: var(--primary, #ee266f); color: white; text-decoration: none; font-size: 13px; }
+      .rarity-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+      .rarity-cards img { width: 100%; border-radius: 12px; border: 1px solid var(--line, #343741); }
+      .msg { margin-bottom: 10px; font-size: 13px; color: var(--muted, #949ba4); }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="top">
+        <div><div class="muted">Panel administracyjny</div><h1 style="margin: 4px 0 0; font-size: 25px;">Anime Collection 2.0</h1></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="/command-manager.html">Menedżer komend</a><a class="btn" href="/">← Dashboard</a></div>
+      </div>
+      <div class="tabs" id="tabs"></div>
+      <div id="status" class="msg">Ładowanie…</div>
+      <div id="content"></div>
+    </div>
+    <script>
+      const tabs = [["overview","Przegląd"],["characters","Postacie"],["collections","Kolekcje użytkowników"],["rolls","Losowania"],["rarities","Rzadkości"],["trades","Wymiany"],["economy","Ekonomia"],["achievements","Osiągnięcia"],["config","Konfiguracja"],["history","Historia operacji"]];
+      const configFields = [
+        ["rollsPerHour","Limit losowań / h","number"],["rollResetTimezone","Strefa odnowienia","text"],["rollCooldownSeconds","Cooldown (s)","number"],["cardTtlSeconds","Czas karty (s)","number"],["maxActiveRolls","Maks. aktywnych losowań","number"],
+        ["claimLimitHours","Limit przejęć co (h)","number"],["claimMode","Tryb przejmowania","select:priority,roller_only,anyone"],["claimPrioritySeconds","Priorytet autora (s)","number"],
+        ["chanceCommon","Szanse Common (%)","number"],["chanceUncommon","Szanse Uncommon (%)","number"],["chanceRare","Szanse Rare (%)","number"],["chanceEpic","Szanse Epic (%)","number"],["chanceLegendary","Szanse Legendary (%)","number"],
+        ["pityEpic","Pity Epic+ (losowania)","number"],["pityLegendary","Pity Legendary (losowania)","number"],["wishlistLimit","Limit wishlisty","number"],
+        ["tradeEnabled","Handel włączony","checkbox"],["releaseEnabled","Wypuszczanie włączone","checkbox"],["releaseCrystals","Kryształy za wypuszczenie","number"],["dailyCrystals","Dzienne kryształy","number"],["notificationsEnabled","Powiadomienia","checkbox"],
+        ["allowedChannels","Dozwolone kanały (ID, przecinki)","csv"],["excludedChannels","Wykluczone kanały (ID, przecinki)","csv"],["excludedCharacters","Wykluczone postacie (ID, przecinki)","csv"],["excludedSeries","Wykluczone serie (przecinki)","text"],
+        ["commonMaxFavourites","Próg Common (max favourites)","number"],["uncommonMaxFavourites","Próg Uncommon","number"],["rareMaxFavourites","Próg Rare","number"],["epicMaxFavourites","Próg Epic","number"],["poolRefreshHours","Odświeżanie puli (h)","number"]
+      ];
+      let guildId = new URLSearchParams(location.search).get("guild");
+      let data = null, activeTab = "overview";
+      const statusEl = document.getElementById("status"), content = document.getElementById("content"), tabsEl = document.getElementById("tabs");
+      const api = (path, opts) => fetch(path, { credentials: "same-origin", ...opts }).then(async r => { const body = await r.json().catch(() => ({})); if (!r.ok) throw new Error(body?.error?.message || `HTTP ${r.status}`); return body; });
+      const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+      const dt = (ts) => ts ? new Date(ts * 1000).toLocaleString("pl-PL") : "—";
+      const pill = (v) => `<span class="pill">${esc(v)}</span>`;
+      function renderTabs(){ tabsEl.innerHTML = tabs.map(([id,label]) => `<button class="tab ${activeTab===id?"active":""}" data-tab="${id}">${label}</button>`).join(""); tabsEl.querySelectorAll("button").forEach(b => b.onclick = () => { activeTab = b.dataset.tab; renderTabs(); render(); }); }
+      function table(cols, rows){ if(!rows.length) return '<div class="muted">Brak danych.</div>'; return `<div style="overflow:auto"><table><thead><tr>${cols.map(c=>`<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`; }
+      function render(){
+        if(!data) return;
+        const s = data.stats || {}, st = data.settings || {};
+        if(activeTab === "overview") {
+          content.innerHTML = `<div class="grid">${[["Postacie w puli",s.characters],["Kolekcje",s.ownerships],["Aktywne losowania",s.activeRolls],["Łącznie losowań",s.totalRolls],["Aktywne wymiany",s.activeTrades],["Zakończone wymiany",s.completedTrades],["Kryształy",s.totalCrystals],["Konflikty migracji",s.migrationConflicts]].map(([l,v])=>`<div class="panel stat"><span class="muted">${l}</span><b>${esc(v)}</b></div>`).join("")}</div>${data.conflicts?.length ? `<div class="panel" style="margin-top:12px"><b>Raport konfliktów migracji</b>${table(["Postać","Użytkownicy"], data.conflicts.map(c=>[esc(c.characterId), esc(c.userIds)]))}</div>`:""}`;
+        } else if(activeTab === "characters") {
+          content.innerHTML = `<div class="panel">${table(["ID","Nazwa","Seria","Rzadkość","Wartość","Ulubione","Płeć","Status"], (data.characters||[]).map(c=>[esc(c.id),esc(c.name),esc(c.series),esc(c.rarity),esc(c.value),esc(c.favourites),esc(c.gender||"—"),c.blocked?"zablokowana":"aktywna"]))}</div>`;
+        } else if(activeTab === "collections") {
+          content.innerHTML = `<div class="panel">${table(["Postać","Rzadkość","Wartość","Właściciel","Data zdobycia","Więź","Ulubiona"], (data.ownerships||[]).map(o=>[esc(o.name),esc(o.rarity),esc(o.value),`<@${esc(o.userId)}>`,dt(o.claimedAt),esc(o.bondLevel),o.favorite?"⭐":"—"]))}</div>`;
+        } else if(activeTab === "rolls") {
+          content.innerHTML = `<div class="panel">${table(["ID","Użytkownik","Postać","Rzadkość","Filtr","Status","Wygasa"], (data.rolls||[]).map(r=>[`<code>${esc(r.rollId)}</code>`,`<@${esc(r.userId)}>`,esc(r.characterId),esc(r.rarity),esc(r.filterType),esc(r.status),dt(r.expiresAt)]))}</div>`;
+        } else if(activeTab === "rarities") {
+          const rarities = [["common","Common","#94A3B8"],["uncommon","Uncommon","#22C55E"],["rare","Rare","#3B82F6"],["epic","Epic","#A855F7"],["legendary","Legendary","#F59E0B"]];
+          content.innerHTML = `<div class="panel" style="margin-bottom:12px"><div class="muted">Szanse: C ${st.chanceCommon}% · U ${st.chanceUncommon}% · R ${st.chanceRare}% · E ${st.chanceEpic}% · L ${st.chanceLegendary}% · progi: ${st.commonMaxFavourites}/${st.uncommonMaxFavourites}/${st.rareMaxFavourites}/${st.epicMaxFavourites} ulubionych</div></div><div class="rarity-cards">${rarities.map(([id,label,color])=>`<div class="panel"><div style="color:${color};font-weight:700;margin-bottom:8px">${label}</div><img loading="lazy" alt="Podgląd karty ${label}" src="/api/v1/guilds/${guildId}/collection/preview/${id}?t=${Date.now()}"></div>`).join("")}</div>`;
+        } else if(activeTab === "trades") {
+          content.innerHTML = `<div class="panel">${table(["ID","Od","Do","Status","Kryształy (oferta/oczekiwane)","Wygasa"], (data.trades||[]).map(t=>[`<code>${esc(t.id)}</code>`,`<@${esc(t.from)}>`,`<@${esc(t.to)}>`,esc(t.status),`${esc(t.offeredCrystals)} / ${esc(t.requestedCrystals)}`,dt(t.expiresAt)]))}</div>`;
+        } else if(activeTab === "economy") {
+          content.innerHTML = `<div class="panel">${table(["Użytkownik","Kwota","Powód","Ref","Data"], (data.economy||[]).map(e=>[`<@${esc(e.userId)}>`,esc(e.amount),esc(e.reason),esc(e.ref),dt(e.createdAt)]))}</div>`;
+        } else if(activeTab === "achievements") {
+          content.innerHTML = `<div class="panel"><div class="muted" style="margin-bottom:8px">Odblokowane osiągnięcia: ${esc(data.achievementUnlockCount)}</div>${table(["Klucz","Nazwa","Opis","Nagroda"], (data.achievementDefinitions||[]).map(a=>[`<code>${esc(a.key)}</code>`,esc(a.label),esc(a.description),`${esc(a.reward)} 💎`]))}</div>`;
+        } else if(activeTab === "config") {
+          content.innerHTML = `<div class="panel"><div class="form-grid">${configFields.map(([key,label,type])=>{ const v = st[key]; if(type==="checkbox") return `<div><label><input type="checkbox" id="cfg-${key}" ${v?"checked":""}> ${label}</label></div>`; if(type.startsWith("select:")){const opts=type.slice(7).split(","); return `<div><label>${label}</label><select id="cfg-${key}">${opts.map(o=>`<option value="${o}" ${v===o?"selected":""}>${o}</option>`).join("")}</select></div>`;} if(type==="csv") return `<div><label>${label}</label><input id="cfg-${key}" value="${esc((v||[]).join(", "))}"></div>`; return `<div><label>${label}</label><input type="${type==="number"?"number":"text"}" step="any" id="cfg-${key}" value="${esc(v)}"></div>`; }).join("")}</div><div style="margin-top:14px"><button class="btn" id="save-config">Zapisz konfigurację</button></div></div>`;
+          document.getElementById("save-config").onclick = async () => {
+            const settings = { ...st };
+            for(const [key,,type] of configFields){ const el = document.getElementById("cfg-"+key); if(!el) continue; if(type==="checkbox") settings[key]=el.checked; else if(type==="csv") settings[key]=el.value.split(",").map(x=>x.trim()).filter(Boolean); else if(type.startsWith("select:")) settings[key]=el.value; else if(type==="number") settings[key]=Number(el.value); else settings[key]=el.value; }
+            try { await api(`/api/v1/guilds/${guildId}/collection`, { method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({settings}) }); statusEl.textContent = "Zapisano konfigurację."; await load(); } catch(e){ statusEl.textContent = "Błąd zapisu: " + e.message; }
+          };
+        } else if(activeTab === "history") {
+          content.innerHTML = `<div class="panel">${table(["Data","Wykonawca","Akcja","Cel","Powód","Szczegóły"], (data.history||[]).map(h=>[dt(h.created_at),`<@${esc(h.actor_id)}>`,esc(h.action),esc(h.target),esc(h.reason),esc(h.detail)]))}</div>`;
+        }
+      }
+      async function load(){
+        try {
+          if(!guildId){ const guilds = await api("/api/v1/guilds"); if(!guilds.length) throw new Error("Brak serwerów."); guildId = guilds[0].id; }
+          data = await api(`/api/v1/guilds/${guildId}/collection`);
+          statusEl.textContent = `Załadowano dane serwera ${guildId}.`;
+          renderTabs(); render();
+        } catch(e){ statusEl.textContent = "Błąd: " + e.message; }
+      }
+      load();
+    </script>
+  </body>
+</html>

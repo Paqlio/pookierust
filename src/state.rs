@@ -136,6 +136,9 @@ impl AppState {
 }
 
 fn build_state(data_dir: PathBuf) -> AppState {
+    if let Err(err) = crate::storage::collection::init(&data_dir) {
+        tracing::error!("[Collection] Nie udało się zainicjalizować bazy kolekcji: {err}");
+    }
     let config = ConfigFile::new(data_dir.join(crate::config::CONFIG_FILE_NAME));
     if !config.path().exists() {
         config.save();

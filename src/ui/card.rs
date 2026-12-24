@@ -474,6 +474,242 @@ fn draw_rounded_cover(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn render_collection_card(
+    name: &str,
+    native_name: &str,
+    series: &str,
+    rarity: &str,
+    stars: u8,
+    favourites: u64,
+    value: i64,
+    character_id: u64,
+    status: &str,
+    owner_name: Option<&str>,
+    owner_avatar: Option<&RgbaImage>,
+    image: Option<&Arc<RgbaImage>>,
+) -> Vec<u8> {
+    const W: u32 = 1000;
+    const H: u32 = 600;
+    const PORTRAIT_X: i32 = 44;
+    const PORTRAIT_Y: i32 = 74;
+    const PORTRAIT_W: u32 = 336;
+    const PORTRAIT_H: u32 = 452;
+    const RIGHT_X: i32 = 420;
+    const RIGHT_W: u32 = 528;
+
+    let accent_hex = super::super::storage::collection::rarity_color(rarity);
+    let rarity_name = super::super::storage::collection::rarity_label(rarity);
+    let pink = accent();
+    let accent_color = rgba(accent_hex, 255);
+    let sub = rgba(0xC9CCD3, 255);
+    let white = Rgba([255, 255, 255, 255]);
+    let track = rgba(0x1E1F22, 255);
+
+    let mut img = RgbaImage::from_pixel(W, H, Rgba([0, 0, 0, 0]));
+    fill_rounded_card(
+        &mut img,
+        W,
+        H,
+        22,
+        0x241A2B,
+        0x16141D,
+        rgba(accent_hex, 115),
+    );
+    draw_paw(&mut img, 930.0, 528.0, 44.0);
+    draw_paw(&mut img, 966.0, 92.0, 28.0);
+
+    fill_rounded(
+        &mut img,
+        PORTRAIT_X - 9,
+        PORTRAIT_Y - 9,
+        PORTRAIT_W + 18,
+        PORTRAIT_H + 18,
+        30,
+        rgba(accent_hex, 48),
+    );
+    fill_rounded(
+        &mut img, PORTRAIT_X, PORTRAIT_Y, PORTRAIT_W, PORTRAIT_H, 24, track,
+    );
+    if let Some(image) = image {
+        draw_rounded_cover(
+            &mut img, image, PORTRAIT_X, PORTRAIT_Y, PORTRAIT_W, PORTRAIT_H, 24,
+        );
+    } else {
+        let letter = name
+            .chars()
+            .next()
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
+        let width = text_width_baseline(132.0, &letter, true) as i32;
+        draw_text_baseline(
+            &mut img,
+            PORTRAIT_X + (PORTRAIT_W as i32 - width) / 2,
+            PORTRAIT_Y + 262,
+            132.0,
+            sub,
+            &letter,
+            true,
+        );
+    }
+    stroke_rounded_rect(
+        &mut img,
+        PORTRAIT_X - 4,
+        PORTRAIT_Y - 4,
+        PORTRAIT_W + 8,
+        PORTRAIT_H + 8,
+        28,
+        7,
+        accent_color,
+    );
+
+    let rarity_pill_w = 154u32;
+    fill_rounded(&mut img, RIGHT_X, 76, rarity_pill_w, 36, 18, accent_color);
+    draw_centered_text(
+        &mut img,
+        RIGHT_X,
+        76,
+        rarity_pill_w as i32,
+        36,
+        17.0,
+        white,
+        &rarity_name.to_uppercase(),
+        true,
+    );
+    let star_text = if font_supports("★") {
+        "★".repeat(stars as usize)
+    } else {
+        "*".repeat(stars as usize)
+    };
+    draw_text_baseline(
+        &mut img,
+        RIGHT_X + rarity_pill_w as i32 + 14,
+        102,
+        24.0,
+        accent_color,
+        &star_text,
+        true,
+    );
+
+    let name_text = trim_baseline(56.0, name, RIGHT_W, true);
+    draw_text_baseline(&mut img, RIGHT_X, 190, 56.0, white, &name_text, true);
+    let subtitle = if !native_name.trim().is_empty() && font_supports(native_name.trim()) {
+        native_name.trim()
+    } else {
+        series
+    };
+    let subtitle_text = trim_baseline(25.0, subtitle, RIGHT_W, false);
+    draw_text_baseline(&mut img, RIGHT_X, 230, 25.0, sub, &subtitle_text, false);
+
+    let line_y = 260;
+    for x in RIGHT_X..(RIGHT_X + RIGHT_W as i32) {
+        composite_pixel(&mut img, x, line_y, rgba(0xFFFFFF, 40), 1.0);
+    }
+    draw_text_baseline(&mut img, RIGHT_X, 304, 18.0, rgba(pink, 255), "SERIA", true);
+    let series_text = trim_baseline(32.0, series, RIGHT_W, true);
+    draw_text_baseline(&mut img, RIGHT_X, 344, 32.0, white, &series_text, true);
+
+    draw_text_baseline(
+        &mut img,
+        RIGHT_X,
+        404,
+        22.0,
+        sub,
+        &format!("{} ulubionych na AniList", format_count(favourites)),
+        false,
+    );
+    draw_text_baseline(
+        &mut img,
+        RIGHT_X,
+        440,
+        22.0,
+        sub,
+        &format!(
+            "Wartość kolekcjonerska: {} kryształów",
+            format_count(value.max(0) as u64)
+        ),
+        false,
+    );
+    fill_rounded(&mut img, RIGHT_X, 466, 150, 32, 16, rgba(accent_hex, 42));
+    draw_centered_text(
+        &mut img,
+        RIGHT_X,
+        466,
+        150,
+        32,
+        16.0,
+        sub,
+        &format!("#{character_id}"),
+        true,
+    );
+    fill_rounded(
+        &mut img,
+        RIGHT_X + 162,
+        466,
+        210,
+        32,
+        16,
+        rgba(0xFFFFFF, 18),
+    );
+    draw_centered_text(
+        &mut img,
+        RIGHT_X + 162,
+        466,
+        210,
+        32,
+        15.0,
+        sub,
+        &trim_baseline(15.0, status, 190, true),
+        true,
+    );
+
+    if let Some(owner) = owner_name {
+        fill_rounded(
+            &mut img,
+            RIGHT_X,
+            510,
+            RIGHT_W + 34,
+            50,
+            16,
+            rgba(0x111018, 150),
+        );
+        let mut text_x = RIGHT_X + 16;
+        if let Some(avatar) = owner_avatar {
+            draw_avatar_masked(&mut img, avatar, RIGHT_X + 10, 519, 32);
+            text_x = RIGHT_X + 52;
+        }
+        draw_text_baseline(
+            &mut img,
+            text_x,
+            542,
+            19.0,
+            sub,
+            &trim_baseline(
+                19.0,
+                &format!("Właściciel: {}", clean_card_text(owner)),
+                RIGHT_W - 34,
+                true,
+            ),
+            true,
+        );
+    } else {
+        draw_text_baseline(
+            &mut img,
+            RIGHT_X,
+            556,
+            18.0,
+            rgba(0xC9CCD3, 175),
+            "Postać dostępna do przejęcia",
+            false,
+        );
+    }
+    encode_png(&img)
+}
+
+fn clean_card_text(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn render_postac_card(
     name: &str,
     native_name: &str,

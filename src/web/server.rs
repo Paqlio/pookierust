@@ -1015,6 +1015,7 @@ async fn dispatch(
         let response = match resource {
             "dashboard" => dashboard(&ctx),
             "commands" => commands_resource(&ctx, &method, &query),
+            "collection" => collection_api(&ctx, rest, &method, &body).await,
             "analytics" => analytics(&ctx, &query),
             "member-events" => {
                 if rest.first() == Some(&"export") {
@@ -1774,6 +1775,97 @@ fn dashboard(ctx: &GuildContext) -> Response {
         "activeGiveaways": active_giveaways,
         "modules": modules,
     }))
+}
+
+async fn collection_api(
+    ctx: &GuildContext,
+    rest: &[&str],
+    method: &Method,
+    body: &Bytes,
+) -> Response {
+    if !ctx.has(security::COMMANDS_MANAGE) && !ctx.has(security::SYSTEM_VIEW) {
+        return forbidden();
+    }
+    let guild_id = ctx.guild_id();
+    if rest.first() == Some(&"preview") {
+        if *method != Method::GET {
+            return method_not_allowed(Some("GET"));
+        }
+        let rarity = rest.get(1).copied().unwrap_or("common").to_string();
+        if !matches!(rarity.as_str(), "common" | "uncommon" | "rare" | "epic" | "legendary") {
+            return error(StatusCode::BAD_REQUEST, "bad_rarity", "Nieznana rzadkość.");
+        }
+        let rarity_for_render = rarity.clone();
+        let png = crate::utils::runtime::render(move || {
+            crate::ui::card::render_collection_card(
+                "Przykładowa Postać",
+                "Sample Character",
+                "Przykładowa Seria",
+                &rarity_for_render,
+                crate::storage::collection::rarity_stars(&rarity_for_render),
+                12345,
+                2500,
+                0,
+                "PODGLĄD",
+                None,
+                None,
+                None,
+            )
+        })
+        .await;
+        return match png {
+            Some(png) => common::bytes_response(StatusCode::OK, "image/png", png, &[]),
+            None => error(StatusCode::SERVICE_UNAVAILABLE, "render_busy", "Kolejka renderowania jest pełna."),
+        };
+    }
+    if !rest.is_empty() {
+        return error(StatusCode::NOT_FOUND, "not_found", "Nie znaleziono endpointu.");
+    }
+    match *method {
+        Method::GET => ok(crate::storage::collection::dashboard_data(&guild_id)),
+        Method::PATCH | Method::POST => {
+            let payload = match parse_body_object(body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            };
+            let value = payload.get("settings").cloned().unwrap_or(payload);
+            let mut settings: crate::storage::collection::CollectionSettings =
+                match serde_json::from_value(value) {
+                    Ok(settings) => settings,
+                    Err(err) => {
+                        return error(
+                            StatusCode::BAD_REQUEST,
+                            "bad_settings",
+                            &format!("Nieprawidłowa konfiguracja: {err}"),
+                        );
+                    }
+                };
+            let issues = settings.validate();
+            if !issues.is_empty() {
+                return error(StatusCode::BAD_REQUEST, "bad_settings", &issues.join(" "));
+            }
+            settings.rolls_per_hour = settings.rolls_per_hour.clamp(1, 1000);
+            settings.roll_cooldown_seconds = settings.roll_cooldown_seconds.clamp(0, 3600);
+            settings.card_ttl_seconds = settings.card_ttl_seconds.clamp(5, 3600);
+            settings.claim_limit_hours = settings.claim_limit_hours.clamp(1, 720);
+            settings.claim_priority_seconds = settings.claim_priority_seconds.clamp(0, 300);
+            settings.wishlist_limit = settings.wishlist_limit.clamp(0, 100);
+            if let Err(err) = crate::storage::collection::save_settings(&guild_id, &settings) {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", &err);
+            }
+            crate::storage::collection::audit_record_db(
+                &guild_id,
+                &ctx.member_id(),
+                "settings_update",
+                "collection_settings",
+                "Zmiana konfiguracji przez dashboard",
+                "collection_settings",
+                chrono::Utc::now().timestamp(),
+            );
+            ok(json!({ "ok": true, "settings": settings }))
+        }
+        _ => method_not_allowed(Some("GET, PATCH")),
+    }
 }
 
 fn commands_resource(
